@@ -119,7 +119,11 @@ class _TrayBackend:
 
     def __init__(self, on_click, on_open, on_quit) -> None:
         from PySide6.QtGui import QAction, QIcon
-        from PySide6.QtWidgets import QMenu, QSystemTrayIcon
+        from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
+
+        # QMenu es un widget: sin QApplication (p. ej. una QGuiApplication) Qt aborta el proceso
+        if not isinstance(QApplication.instance(), QApplication):
+            raise RuntimeError("la bandeja necesita QApplication")
 
         self.tray = QSystemTrayIcon(QIcon(str(ICON)))
         self.tray.setToolTip(config.APP_NAME)
