@@ -19,15 +19,24 @@ Window {
 
     onWantedChanged: {
         if (wanted) {
-            if (anchorWindow && anchorWindow.screen) screen = anchorWindow.screen
-            x = screen.virtualX + (screen.width - width) / 2
-            y = screen.virtualY + screen.height * 0.30 - height / 2
+            place()
             show(); raise(); requestActivate()
             enter.restart()
         } else {
             hide()
         }
     }
+
+    // Colocar según Ajustes › Ventanas emergentes (centro o una esquina)
+    function place() {
+        if (anchorWindow && anchorWindow.screen) screen = anchorWindow.screen
+        const shadow = 24
+        const p = notifier.popupPlace(screen.name, width - 2 * shadow, height - 2 * shadow)
+        x = p.x - shadow
+        y = p.y - shadow
+    }
+    // Si llegan más con la ventana ya visible y cambia el tamaño, mantener la esquina
+    onHeightChanged: if (visible) place()
 
     Item {
         id: stage

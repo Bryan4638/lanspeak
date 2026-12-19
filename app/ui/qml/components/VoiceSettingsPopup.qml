@@ -4,6 +4,7 @@ import QtQuick.Layouts
 
 // Ajustes de voz y video: dispositivos, modo de transmisión, procesado y atajos globales.
 Popup {
+    signal previewPopup()
     id: pop
     anchors.centerIn: Overlay.overlay
     width: Math.min(820, (Overlay.overlay ? Overlay.overlay.width : 900) - 40)
@@ -393,6 +394,64 @@ Popup {
                             text: "Abrir ajustes de notificaciones"
                             onClicked: notifier.openSystemSettings()
                         }
+                    }
+                }
+
+                // Dónde salen las ventanas del toque y de la llamada
+                Text { text: "Posición de las ventanas emergentes"; color: Theme.text; font.pixelSize: 13; font.weight: Font.Medium; Layout.topMargin: 4 }
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 14
+                    Rectangle {  // pantalla en miniatura
+                        id: miniScreen
+                        Layout.preferredWidth: 150; Layout.preferredHeight: 94
+                        radius: 8
+                        color: Theme.bg
+                        border.color: Theme.border; border.width: 1.5
+                        Rectangle {  // peana
+                            anchors.top: parent.bottom; anchors.horizontalCenter: parent.horizontalCenter
+                            width: 34; height: 6; radius: 2; color: Theme.border
+                        }
+                        Repeater {
+                            model: [
+                                { pos: "top-left", ax: 0, ay: 0 }, { pos: "top-right", ax: 1, ay: 0 },
+                                { pos: "center", ax: 0.5, ay: 0.42 },
+                                { pos: "bottom-left", ax: 0, ay: 1 }, { pos: "bottom-right", ax: 1, ay: 1 }
+                            ]
+                            Rectangle {
+                                required property var modelData
+                                readonly property bool sel: notifier.popupPosition === modelData.pos
+                                width: 40; height: 24; radius: 5
+                                x: 7 + (miniScreen.width - 14 - width) * modelData.ax
+                                y: 7 + (miniScreen.height - 14 - height) * modelData.ay
+                                color: sel ? Theme.accent : spotMa.containsMouse ? Theme.surfaceHover : Theme.surfaceAlt
+                                border.color: sel ? Theme.accent : Theme.border
+                                Behavior on color { ColorAnimation { duration: 120 } }
+                                Icon { anchors.centerIn: parent; visible: parent.sel; name: "bell-ring"; size: 12; color: "white" }
+                                MouseArea {
+                                    id: spotMa
+                                    anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
+                                    onClicked: notifier.setPopupPosition(parent.modelData.pos)
+                                }
+                                ToolTip.visible: spotMa.containsMouse
+                                ToolTip.delay: 400
+                                ToolTip.text: ({ "center": "Centro", "top-left": "Arriba a la izquierda", "top-right": "Arriba a la derecha",
+                                                 "bottom-left": "Abajo a la izquierda", "bottom-right": "Abajo a la derecha" })[modelData.pos]
+                            }
+                        }
+                    }
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 8
+                        Text {
+                            Layout.fillWidth: true
+                            text: ({ "center": "Centro de la pantalla", "top-left": "Arriba a la izquierda", "top-right": "Arriba a la derecha",
+                                     "bottom-left": "Abajo a la izquierda", "bottom-right": "Abajo a la derecha" })[notifier.popupPosition]
+                            color: Theme.text; font.pixelSize: 12; font.weight: Font.DemiBold
+                            wrapMode: Text.WordWrap
+                        }
+                        Hint { text: "Toques y llamadas con LanSpeak en segundo plano." }
+                        IconButton { implicitHeight: 30; icon_: "bell-ring"; text: "Probar"; onClicked: pop.previewPopup() }
                     }
                 }
                 Rectangle {

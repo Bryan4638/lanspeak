@@ -136,7 +136,13 @@ ApplicationWindow {
                 && (!win.active || win.visibility === Window.Minimized || win.visibility === Window.Hidden)
         onAnswered: win.bringToFront()
     }
-    VoiceSettingsPopup { id: voiceSettings; objectName: "voiceSettings" }
+    VoiceSettingsPopup {
+        id: voiceSettings; objectName: "voiceSettings"
+        onPreviewPopup: {
+            pokeWindow.queue = []; pokeWindow.hide()
+            pokeWindow.push("", "LanSpeak", Theme.accent, "Así se verán los toques y las llamadas en esta posición.", Qt.formatTime(new Date(), "hh:mm"))
+        }
+    }
     PasswordDialog { id: passwordDialog }
     RoomDialog { id: roomDialog; objectName: "roomDialog" }
     UpdatePopup { id: updatePopup; objectName: "updatePopup" }

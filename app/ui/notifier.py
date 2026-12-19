@@ -180,12 +180,17 @@ class Notifier(QObject):
     quitRequested = Signal()
     enabledChanged = Signal()
     permissionChanged = Signal()
+    popupPositionChanged = Signal()
     _statusFromThread = Signal(str)
+
+    POSITIONS = ("center", "top-left", "top-right", "bottom-left", "bottom-right")
 
     def __init__(self, db) -> None:
         super().__init__()
         self._db = db
         self._enabled = (db.get("notify.enabled", "1") or "1") == "1"
+        pos = db.get("popup.position", "center") or "center"
+        self._popup_pos = pos if pos in self.POSITIONS else "center"
         self._backend = None
         self.kind = "none"
         self._permission = "granted"  # granted · denied · silent · unknown
@@ -234,6 +239,40 @@ class Notifier(QObject):
     def openSystemSettings(self) -> None:
         if sys.platform == "darwin":
             subprocess.Popen(["open", "x-apple.systempreferences:com.apple.preference.notifications?id=app.lanspeak.LanSpeak"])
+
+    # ---- dónde salen las ventanas emergentes (toque, llamada)
+    @Property(str, notify=popupPositionChanged)
+    def popupPosition(self) -> str:
+        return self._popup_pos
+
+    @Slot(str)
+    def setPopupPosition(self, pos: str) -> None:
+        if pos in self.POSITIONS and pos != self._popup_pos:
+            self._popup_pos = pos
+            self._db.set("popup.position", pos)
+            self.popupPositionChanged.emit()
+
+    @Slot(str, int, int, result="QVariantMap")
+    def popupPlace(self, screen_name: str, w: int, h: int) -> dict:
+        """Posición (x, y) de una ventana emergente de w×h en esa pantalla, dentro
+        del área útil (sin la barra de menús de macOS ni la barra de tareas)."""
+        from PySide6.QtGui import QGuiApplication
+
+        screens = QGuiApplication.screens()
+        scr = next((s for s in screens if s.name() == screen_name), None) or QGuiApplication.primaryScreen()
+        if scr is None:
+            return {"x": 0, "y": 0}
+        g = scr.availableGeometry()
+        m = 16  # separación del borde
+        pos = self._popup_pos
+        if pos == "center":
+            x, y = g.x() + (g.width() - w) // 2, g.y() + int(g.height() * 0.32) - h // 2
+        else:
+            x = g.x() + m if pos.endswith("left") else g.x() + g.width() - w - m
+            y = g.y() + m if pos.startswith("top") else g.y() + g.height() - h - m
+        x = max(g.x(), min(x, g.x() + g.width() - w))
+        y = max(g.y(), min(y, g.y() + g.height() - h))
+        return {"x": x, "y": y}
 
     @Slot(bool)
     def setEnabled(self, on: bool) -> None:
