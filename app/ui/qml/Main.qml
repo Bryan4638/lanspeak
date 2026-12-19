@@ -103,6 +103,24 @@ ApplicationWindow {
         function onOpenRequested() { win.bringToFront() }
     }
 
+    // Toques: ventana centrada en la pantalla + sonido (y notificación si estoy en otra app)
+    PokeDialog { id: pokeDialog; objectName: "pokeDialog" }
+    PokeWindow {
+        id: pokeWindow
+        objectName: "pokeWindow"
+        anchorWindow: win
+        onReplyRequested: (peerId) => { win.bringToFront(); win.openPeer(peerId) }
+    }
+    Connections {
+        target: pokes
+        function onReceived(peerId, name, tint, text, time) {
+            pokeWindow.push(peerId, name, tint, text, time)
+            win.alert(0)
+            if (!win.active) notifier.notify(name + " te ha dado un toque", text !== "" ? text : "Toque", "peer:" + peerId, "poke:" + peerId)
+        }
+        function onResult(ok, msg) { toast.show(msg, ok ? "bell-ring" : "triangle-alert") }
+    }
+
     IncomingCallPopup {}
     VoiceSettingsPopup { id: voiceSettings; objectName: "voiceSettings" }
     PasswordDialog { id: passwordDialog }
@@ -143,6 +161,7 @@ ApplicationWindow {
         property bool targetAdmin: false
         background: Rectangle { implicitWidth: 210; color: Theme.surfaceAlt; radius: Theme.radius; border.color: Theme.border }
         MenuEntry { text: "Enviar mensaje"; onTriggered: win.openPeer(userMenu.peerId) }
+        MenuEntry { text: "Dar un toque…"; visible: userMenu.connected; onTriggered: pokeDialog.ask(userMenu.peerId, userMenu.name) }
         MenuEntry {
             text: "Llamada privada"
             visible: userMenu.connected && voice.callState === "" && rooms.myRoomId === ""

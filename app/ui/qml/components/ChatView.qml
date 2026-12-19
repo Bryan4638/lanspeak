@@ -66,6 +66,12 @@ Item {
                     onClicked: voice.call(app.currentId)
                 }
                 IconButton {
+                    icon_: "bell-ring"; text: ""; implicitWidth: 40
+                    enabled: app.currentConnected
+                    tip: app.currentConnected ? "Dar un toque: le sale en el centro de la pantalla con un sonido" : "El colega no está conectado"
+                    onClicked: pokeDialog.ask(app.currentId, app.currentName)
+                }
+                IconButton {
                     icon_: "paperclip"; text: ""; implicitWidth: 40
                     enabled: app.currentConnected
                     tip: app.currentConnected ? "Enviar archivo (o arrástralo aquí)" : "El colega no está conectado"

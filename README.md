@@ -172,6 +172,18 @@ Iconos de la interfaz: [Lucide](https://lucide.dev) (licencia ISC, en
 `app/ui/assets/icons`). El icono de la app se regenera con
 `uv run python packaging/make_icons.py`.
 
+## Toques y notificaciones
+
+- **Dar un toque** (campana en la cabecera del chat o clic derecho sobre un
+  colega): un mensaje corto que al otro le sale **en el centro de la pantalla,
+  con sonido**, aunque tenga LanSpeak minimizado. Se confirma la entrega y se
+  ignoran los toques de un mismo colega a menos de 3 s (antispam). Ensordecido
+  = sin sonido.
+- **Notificaciones del sistema** para llamadas, mensajes y toques con la app en
+  segundo plano (Centro de notificaciones en macOS, bandeja en Windows,
+  `notify-send` en Linux). En «Ocupado» solo avisan las llamadas y los toques.
+  Diagnóstico: `LanSpeak --notify-test`.
+
 ## Actualizaciones
 
 La app avisa sola cuando hay una versión nueva (al abrirse y cada 6 h, o con

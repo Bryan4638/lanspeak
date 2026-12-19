@@ -17,6 +17,7 @@ from app.core.hotkeys import ACTIONS, HotkeyManager
 from app.core.identity import Identity
 from app.core.netutil import local_ipv4_addresses
 from app.core.peers import PeerManager, PeerState
+from app.core.pokes import PokeService
 from app.core.room_voice import RoomVoice
 from app.core.rooms import RoomsService
 from app.core.updates import UpdateService
@@ -75,6 +76,7 @@ class Node:
         self.files.room_members = lambda: (self.rooms.my_room, self.rooms.members(self.rooms.my_room) if self.rooms.my_room else [])
         self.files.peer_name = lambda pid: self.peers.peers[pid].name if pid in self.peers.peers else pid[:8]
 
+        self.pokes = PokeService(self.peers)
         self.updates = UpdateService(self.peers, self.db, settings.data_dir / "updates")
 
     @property
