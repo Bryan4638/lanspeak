@@ -23,7 +23,7 @@ def test_popup_positions_stay_inside_available_area():
         w, h = 300, 200
         assert n.popupPosition == "center"
         places = {}
-        for pos in Notifier.POSITIONS:
+        for pos in (*Notifier.POSITIONS[1:], "center"):
             n.setPopupPosition(pos)
             p = places[pos] = n.popupPlace(name, w, h)
             assert g.x() <= p["x"] and p["x"] + w <= g.x() + g.width()
@@ -32,7 +32,7 @@ def test_popup_positions_stay_inside_available_area():
         assert places["top-left"]["y"] < places["center"]["y"] < places["bottom-left"]["y"]
         assert places["bottom-right"]["x"] + w == g.x() + g.width() - 16
         # Se guarda y se ignoran valores raros
-        assert db["popup.position"] == "center"
+        assert db["popup.position"] == "center"  # la última de POSITIONS recorrida
         n.setPopupPosition("arriba-del-todo")
         assert n.popupPosition == "center"
         n.setPopupPosition("top-right")
