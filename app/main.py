@@ -11,6 +11,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QUrl
 from PySide6.QtGui import QGuiApplication, QIcon
+from PySide6.QtWidgets import QApplication
 from PySide6.QtQml import QQmlApplicationEngine, qmlRegisterType
 from PySide6.QtQuickControls2 import QQuickStyle
 import qasync
@@ -26,6 +27,7 @@ from app.ui.bridges.updates_bridge import UpdatesBridge
 from app.ui.bridges.video_bridge import VideoBridge, VideoView
 from app.ui.bridges.voice_bridge import VoiceBridge
 from app.ui.icons import IconProvider
+from app.ui.notifier import Notifier
 
 QML_DIR = Path(__file__).parent / "ui" / "qml"
 ICON = Path(__file__).parent / "ui" / "assets" / "icon.png"
@@ -78,6 +80,8 @@ class UI:
         self.files = FilesBridge(node, lambda fid: (self.messages.refresh_file(fid), self.rooms.messages.refresh_file(fid)))
         self.video = VideoBridge(node, self.model)
         self.updates = UpdatesBridge(node)
+        self.notifier = Notifier(node.db)
+        self.notifier.quitRequested.connect(lambda: [w.close() for w in QGuiApplication.allWindows()])
         # Instalar una actualización: cerrar la ventana dispara el apagado ordenado
         node.updates.request_quit = lambda: [w.close() for w in QGuiApplication.allWindows()]
 
@@ -87,7 +91,7 @@ class UI:
         self.engine.warnings.connect(lambda ws: [logging.warning("QML: %s", w.toString()) for w in ws])
         ctx = self.engine.rootContext()
         for name, obj in (("app", self.app), ("peersModel", self.model), ("messagesModel", self.messages),
-                          ("voice", self.voice), ("rooms", self.rooms), ("files", self.files), ("video", self.video), ("updates", self.updates),
+                          ("voice", self.voice), ("rooms", self.rooms), ("files", self.files), ("video", self.video), ("updates", self.updates), ("notifier", self.notifier),
                           ("treeModel", self.rooms.tree), ("roomMessagesModel", self.rooms.messages)):
             ctx.setContextProperty(name, obj)
         self.engine.load(QUrl.fromLocalFile(str(QML_DIR / "Main.qml")))
@@ -96,6 +100,7 @@ class UI:
     def close(self) -> None:
         """Destruye la interfaz antes que los puentes (evita avisos de 'null' al salir)."""
         self.window = None
+        self.notifier.close()
         self.engine.deleteLater()
         self.engine = None
 
@@ -130,6 +135,9 @@ async def run(settings: config.Settings, app: QGuiApplication) -> int:
 
 def main(argv: list[str] | None = None) -> None:
     args = sys.argv[1:] if argv is None else argv
+    if "--notify-test" in args:
+        from app.ui.notifier import run_test
+        sys.exit(run_test())
     if "--selftest" in args:
         from app.selftest import run as selftest
         sys.exit(selftest())
@@ -141,7 +149,7 @@ def main(argv: list[str] | None = None) -> None:
     logging.getLogger("zeroconf").setLevel(logging.ERROR)
 
     QQuickStyle.setStyle("Basic")  # estilo base; el look lo da nuestro tema QML
-    app = QGuiApplication(sys.argv[:1])
+    app = QApplication(sys.argv[:1])  # QApplication (no QGuiApplication): bandeja de Windows
     app.setApplicationName(config.APP_NAME)
     app.setOrganizationName(config.APP_NAME)
     app.setApplicationVersion(config.APP_VERSION)

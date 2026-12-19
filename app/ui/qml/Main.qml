@@ -35,6 +35,8 @@ ApplicationWindow {
             if (!(win.active && win.view === "room")) {
                 win.alert(0)
                 toast.show(author + ": " + (text.length > 60 ? text.substring(0, 60) + "…" : text), "message-square")
+                if (!win.active && app.status !== "busy")
+                    notifier.notify(author + " · " + rooms.myRoomName, text, "room", "room")
             }
         }
     }
@@ -48,11 +50,13 @@ ApplicationWindow {
             } else {
                 win.alert(0)  // rebota el icono del dock / parpadea la barra de tareas
                 toast.show(name + ": " + (text.length > 60 ? text.substring(0, 60) + "…" : text), "message-circle")
+                if (!win.active && app.status !== "busy")
+                    notifier.notify(name, text, "peer:" + peerId, "msg:" + peerId)
             }
         }
     }
     onActiveChanged: {
-        if (active) app.markCurrentRead()
+        if (active) { app.markCurrentRead(); notifier.refreshPermission() }
         else if (!voice.globalPtt) voice.setPtt(false)  // si se pierde el foco con Ctrl pulsado
     }
 
@@ -73,12 +77,31 @@ ApplicationWindow {
 
     Connections {
         target: voice
-        function onIncomingCall(name) { win.alert(0); win.raise(); win.requestActivate() }
+        function onIncomingCall(name) {
+            win.alert(0); win.raise(); win.requestActivate()
+            if (!win.active) notifier.notify("Llamada de " + name, "Llamada de voz entrante · abre LanSpeak para contestar", "call", "call")
+        }
+        function onCallChanged() { if (voice.callState !== "incoming") notifier.withdraw("call") }
         function onCallEnded(text) { toast.show(text, "phone-off") }
         function onError(msg) { toast.show(msg, "triangle-alert") }
     }
     Shortcut { sequence: "Ctrl+Shift+M"; enabled: voice.callState === "active" || rooms.myRoomId !== ""; onActivated: voice.toggleMute() }
     Shortcut { sequence: "Ctrl+Shift+D"; enabled: voice.callState === "active" || rooms.myRoomId !== ""; onActivated: voice.toggleDeafen() }
+
+    // Notificaciones del sistema: al pulsarlas, traer la ventana y abrir la conversación
+    function bringToFront() {
+        if (win.visibility === Window.Minimized) win.showNormal()
+        win.show(); win.raise(); win.requestActivate()
+    }
+    Connections {
+        target: notifier
+        function onActivated(target) {
+            win.bringToFront()
+            if (target.startsWith("peer:")) win.openPeer(target.substring(5))
+            else if (target === "room" && rooms.myRoomId !== "") win.view = "room"
+        }
+        function onOpenRequested() { win.bringToFront() }
+    }
 
     IncomingCallPopup {}
     VoiceSettingsPopup { id: voiceSettings; objectName: "voiceSettings" }

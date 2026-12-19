@@ -42,7 +42,7 @@ hiddenimports = (
     + collect_submodules("pynput")          # el backend se elige en tiempo de ejecución
 )
 if sys.platform == "darwin":
-    hiddenimports += ["Quartz", "CoreFoundation"]
+    hiddenimports += ["Quartz", "CoreFoundation", "UserNotifications", "Foundation"]
 
 # Cosas que arrastran las dependencias y la app no usa: ahorran ~100 MB.
 excludes = [

@@ -107,6 +107,16 @@ def run() -> int:
             raise AssertionError("aceptó un manifiesto manipulado")
         return "firma y HTTPS"
 
+    def notifications():
+        import app.ui.notifier  # noqa: F401
+        if sys.platform == "darwin":
+            import UserNotifications  # noqa: F401
+            return "Centro de notificaciones"
+        if sys.platform == "win32":
+            from PySide6.QtWidgets import QSystemTrayIcon  # noqa: F401
+            return "bandeja de Windows"
+        return "freedesktop"
+
     def ui():
         from PySide6.QtCore import QSize
         from PySide6.QtGui import QGuiApplication
@@ -136,7 +146,7 @@ def run() -> int:
 
     for name, fn in (("Opus", opus), ("VP8", vp8), ("Procesado de voz", processing), ("Cifrado", crypto),
                      ("Audio", audio_devices), ("Red", network), ("Captura de pantalla", screen),
-                     ("Atajos", hotkeys), ("Actualizaciones", updates), ("Interfaz", ui)):
+                     ("Atajos", hotkeys), ("Actualizaciones", updates), ("Notificaciones", notifications), ("Interfaz", ui)):
         _check(name, fn, results)
 
     from app import __version__

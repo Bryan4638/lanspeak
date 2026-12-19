@@ -12,7 +12,7 @@ Popup {
     background: Rectangle { radius: Theme.radiusLg; color: Theme.surface; border.color: Theme.border }
     Overlay.modal: Rectangle { color: "#99000000" }
 
-    onOpened: { voice.refreshDevices(); video.refreshDevices(); voice.startMicTest() }
+    onOpened: { voice.refreshDevices(); video.refreshDevices(); voice.startMicTest(); notifier.refreshPermission() }
     onClosed: { if (voice.callState !== "active") voice.stopMicTest(); if (voice.capturingKey !== "") voice.captureKey("") }
 
     component Label_: Text { color: Theme.textMuted; font.pixelSize: 12; font.weight: Font.DemiBold; font.letterSpacing: 0.8 }
@@ -118,7 +118,17 @@ Popup {
         }
     }
 
-    contentItem: ColumnLayout {
+    height: Math.min(implicitHeight, (Overlay.overlay ? Overlay.overlay.height : 700) - 24)
+    // Si la ventana es baja, el contenido se desplaza
+    contentItem: ScrollView {
+        id: sv
+        clip: true
+        contentWidth: availableWidth
+        implicitHeight: mainCol.implicitHeight
+        ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+      ColumnLayout {
+        id: mainCol
+        width: sv.availableWidth
         spacing: 16
 
         RowLayout {
@@ -302,6 +312,45 @@ Popup {
                 KeyRow { action: "ptt"; title: "Pulsar para hablar"; key: voice.pttKey; enabled: voice.hotkeysEnabled }
                 KeyRow { action: "mute"; title: "Silenciar micro"; key: voice.muteKey; enabled: voice.hotkeysEnabled }
                 KeyRow { action: "deafen"; title: "Ensordecer"; key: voice.deafenKey; enabled: voice.hotkeysEnabled }
+
+                Label_ { text: "NOTIFICACIONES"; Layout.topMargin: 8 }
+                Toggle {
+                    enabled: notifier.available
+                    title: "Notificaciones del sistema"
+                    detail: notifier.available ? "Llamadas y mensajes cuando LanSpeak está en segundo plano. En «Ocupado» solo avisan las llamadas."
+                                               : "Este sistema no permite notificaciones."
+                    checked: notifier.enabled
+                    onToggled: (on) => notifier.setEnabled(on)
+                }
+                Rectangle {
+                    visible: notifier.enabled && (notifier.permission === "denied" || notifier.permission === "silent")
+                    Layout.fillWidth: true
+                    implicitHeight: permCol.implicitHeight + 20
+                    radius: Theme.radius
+                    color: "#2A1A1C"; border.color: "#5A2A2E"
+                    ColumnLayout {
+                        id: permCol
+                        anchors.fill: parent; anchors.margins: 10
+                        spacing: 6
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 8
+                            Icon { name: "triangle-alert"; size: 15; color: "#FFB4B4"; Layout.alignment: Qt.AlignTop }
+                            Text {
+                                Layout.fillWidth: true
+                                text: notifier.permission === "silent"
+                                      ? "macOS entrega las notificaciones de LanSpeak sin mostrarlas (estilo «Ninguno»)."
+                                      : "macOS tiene bloqueadas las notificaciones de LanSpeak."
+                                color: "#FFB4B4"; font.pixelSize: 11; wrapMode: Text.WordWrap
+                            }
+                        }
+                        IconButton {
+                            implicitHeight: 30
+                            text: "Abrir ajustes de notificaciones"
+                            onClicked: notifier.openSystemSettings()
+                        }
+                    }
+                }
                 Rectangle {
                     visible: voice.hotkeysStatus !== ""
                     Layout.fillWidth: true
@@ -338,5 +387,6 @@ Popup {
             text: "Listo"; primary: true
             onClicked: pop.close()
         }
+    }
     }
 }
