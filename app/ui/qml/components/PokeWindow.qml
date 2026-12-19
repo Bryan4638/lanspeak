@@ -25,7 +25,7 @@ Window {
         q.push({ peerId: peerId, name: name, color: tint, text: text, time: time })
         queue = q
         if (!visible) {
-            place()
+            placeNew()
             show(); raise()
             enter.restart()
         } else {
@@ -39,16 +39,25 @@ Window {
         else enter.restart()
     }
 
-    // Colocar según Ajustes › Ventanas emergentes (centro o una esquina)
-    function place() {
+    // Colocar según Ajustes › Ventanas emergentes (centro o una esquina). Si hay
+    // otras emergentes visibles, se apila a continuación (stack en Main.qml).
+    property var stack: null
+    readonly property int cardHeight: height - 48
+    readonly property int cardY: y + 24
+    // prev: la emergente anterior de la pila (o null si es la primera)
+    function place(prev) {
         if (anchorWindow && anchorWindow.screen) screen = anchorWindow.screen
-        const shadow = 24
-        const p = notifier.popupPlace(screen.name, width - 2 * shadow, height - 2 * shadow)
+        const shadow = 24, gap = 12
+        const p = notifier.popupPlace(screen.name, width - 2 * shadow, cardHeight)
         x = p.x - shadow
-        y = p.y - shadow
+        if (!prev) y = p.y - shadow
+        else if (notifier.popupPosition.startsWith("bottom")) y = prev.cardY - gap - cardHeight - shadow
+        else y = prev.cardY + prev.cardHeight + gap - shadow
     }
-    // Si llegan más con la ventana ya visible y cambia el tamaño, mantener la esquina
-    onHeightChanged: if (visible) place()
+    function placeNew() { place(stack ? stack.lastExcept(pw) : null) }
+    onVisibleChanged: if (stack) visible ? stack.add(pw) : stack.remove(pw)
+    // Si cambia el tamaño (llegan más toques), recolocar toda la pila
+    onHeightChanged: if (visible && stack) stack.relayout()
 
     Item {
         id: stage

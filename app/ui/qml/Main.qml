@@ -108,12 +108,30 @@ ApplicationWindow {
         function onOpenRequested() { win.bringToFront() }
     }
 
+    // Pila de ventanas emergentes (toque, llamada): si coinciden, una debajo de otra
+    QtObject {
+        id: popupStack
+        property var items: []
+        function lastExcept(w) {
+            const rest = items.filter(it => it !== w)
+            return rest.length ? rest[rest.length - 1] : null
+        }
+        function add(w) { if (items.indexOf(w) < 0) items = items.concat([w]); relayout() }
+        function remove(w) { items = items.filter(it => it !== w); relayout() }
+        function relayout() {
+            let prev = null
+            for (const it of items) { it.place(prev); prev = it }
+        }
+    }
+    Connections { target: notifier; function onPopupPositionChanged() { popupStack.relayout() } }
+
     // Toques: ventana centrada en la pantalla + sonido (y notificación si estoy en otra app)
     PokeDialog { id: pokeDialog; objectName: "pokeDialog" }
     PokeWindow {
         id: pokeWindow
         objectName: "pokeWindow"
         anchorWindow: win
+        stack: popupStack
         onReplyRequested: (peerId) => { win.bringToFront(); win.openPeer(peerId) }
     }
     Connections {
@@ -132,6 +150,7 @@ ApplicationWindow {
         id: callWindow
         objectName: "callWindow"
         anchorWindow: win
+        stack: popupStack
         wanted: voice.callState === "incoming" && !(sounds.mutedRevision, sounds.isMuted(voice.callPeerId))
                 && (!win.active || win.visibility === Window.Minimized || win.visibility === Window.Hidden)
         onAnswered: win.bringToFront()
