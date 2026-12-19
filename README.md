@@ -181,7 +181,8 @@ La app avisa sola cuando hay una versión nueva (al abrirse y cada 6 h, o con
 
 ```bash
 # 1. sube la versión en app/__init__.py (p. ej. 0.11.0) y haz commit
-git tag -a v0.11.0 -m "## Novedades
+# --cleanup=verbatim: si no, git borra las líneas que empiezan por # (los títulos)
+git tag -a v0.11.0 --cleanup=verbatim -m "## Novedades
 - Lo que cambia (Markdown: lo verán tus colegas en la app)"
 git push && git push --tags
 # 2. CI construye Windows y Linux, firma el manifiesto y publica la Release
