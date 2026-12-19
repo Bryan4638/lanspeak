@@ -84,6 +84,7 @@ ApplicationWindow {
     VoiceSettingsPopup { id: voiceSettings; objectName: "voiceSettings" }
     PasswordDialog { id: passwordDialog }
     RoomDialog { id: roomDialog; objectName: "roomDialog" }
+    UpdatePopup { id: updatePopup; objectName: "updatePopup" }
 
     // Esc vuelve al inicio
     Shortcut { sequence: "Esc"; onActivated: { app.openChat(""); win.view = "" } }
@@ -305,6 +306,14 @@ ApplicationWindow {
                         color: Theme.textFaint
                         font.pixelSize: 12
                     }
+                }
+
+                // ---- Actualización disponible
+                UpdateCard {
+                    Layout.fillWidth: true
+                    Layout.leftMargin: 12; Layout.rightMargin: 12; Layout.bottomMargin: 10
+                    visible: updates.showBanner
+                    onDetailsRequested: updatePopup.open()
                 }
 
                 // ---- Llamada en curso

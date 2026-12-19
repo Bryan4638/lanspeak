@@ -22,6 +22,7 @@ from app.ui.bridges.files_bridge import FilesBridge
 from app.ui.bridges.messages_model import MessagesModel
 from app.ui.bridges.peers_model import PeersModel
 from app.ui.bridges.rooms_bridge import RoomsBridge
+from app.ui.bridges.updates_bridge import UpdatesBridge
 from app.ui.bridges.video_bridge import VideoBridge, VideoView
 from app.ui.bridges.voice_bridge import VoiceBridge
 from app.ui.icons import IconProvider
@@ -76,6 +77,9 @@ class UI:
         self.rooms = RoomsBridge(node, self.model)
         self.files = FilesBridge(node, lambda fid: (self.messages.refresh_file(fid), self.rooms.messages.refresh_file(fid)))
         self.video = VideoBridge(node, self.model)
+        self.updates = UpdatesBridge(node)
+        # Instalar una actualización: cerrar la ventana dispara el apagado ordenado
+        node.updates.request_quit = lambda: [w.close() for w in QGuiApplication.allWindows()]
 
         self.engine = QQmlApplicationEngine()
         self.icons = IconProvider()
@@ -83,7 +87,7 @@ class UI:
         self.engine.warnings.connect(lambda ws: [logging.warning("QML: %s", w.toString()) for w in ws])
         ctx = self.engine.rootContext()
         for name, obj in (("app", self.app), ("peersModel", self.model), ("messagesModel", self.messages),
-                          ("voice", self.voice), ("rooms", self.rooms), ("files", self.files), ("video", self.video),
+                          ("voice", self.voice), ("rooms", self.rooms), ("files", self.files), ("video", self.video), ("updates", self.updates),
                           ("treeModel", self.rooms.tree), ("roomMessagesModel", self.rooms.messages)):
             ctx.setContextProperty(name, obj)
         self.engine.load(QUrl.fromLocalFile(str(QML_DIR / "Main.qml")))

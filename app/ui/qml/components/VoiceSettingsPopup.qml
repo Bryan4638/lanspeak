@@ -200,6 +200,57 @@ Popup {
                     value: voice.vadThreshold
                     onMoved: voice.setVadThreshold(value)
                 }
+
+                Label_ { text: "ACTUALIZACIONES"; Layout.topMargin: 6 }
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 10
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 2
+                        Text {
+                            text: "Versión " + updates.currentVersion
+                            color: Theme.text; font.pixelSize: 13; font.weight: Font.Medium
+                        }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 5
+                            Icon {
+                                visible: updates.upToDate || updates.available || updates.error !== ""
+                                name: updates.error !== "" ? "triangle-alert" : updates.available ? "download" : "check"
+                                size: 13
+                                color: updates.error !== "" ? Theme.busy : updates.available ? Theme.accent : Theme.online
+                            }
+                            Text {
+                                Layout.fillWidth: true
+                                elide: Text.ElideRight
+                                text: updates.state === "checking" ? "Buscando…"
+                                      : updates.error !== "" ? updates.error
+                                      : updates.available ? "Hay una versión nueva: " + updates.latestVersion
+                                      : updates.upToDate ? "Tienes la última versión"
+                                      : "Última comprobación: " + updates.lastCheck
+                                color: updates.error !== "" ? Theme.busy : updates.available ? Theme.accent : Theme.textFaint
+                                font.pixelSize: 11
+                                ToolTip.visible: updates.error !== "" && errHover.hovered
+                                ToolTip.text: updates.error
+                                HoverHandler { id: errHover }
+                            }
+                        }
+                    }
+                    IconButton {
+                        implicitHeight: 32
+                        icon_: updates.available ? "download" : "rotate-ccw"
+                        text: updates.available ? "Ver" : "Buscar"
+                        enabled: updates.state !== "checking" && updates.state !== "downloading"
+                        onClicked: updates.available ? updatePopup.open() : updates.check()
+                    }
+                }
+                Toggle {
+                    title: "Buscar automáticamente"
+                    detail: "Al abrir LanSpeak y cada 6 horas (GitHub o colegas de la red)."
+                    checked: updates.autoCheck
+                    onToggled: (on) => updates.setAutoCheck(on)
+                }
             }
 
             Rectangle { Layout.fillHeight: true; Layout.preferredWidth: 1; color: Theme.border }

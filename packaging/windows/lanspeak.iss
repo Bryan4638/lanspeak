@@ -46,6 +46,8 @@ Name: "{autodesktop}\{#AppName}"; Filename: "{app}\LanSpeak.exe"; Tasks: desktop
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""{#AppName}"""; Flags: runhidden; StatusMsg: "Configurando el cortafuegos…"
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall add rule name=""{#AppName}"" dir=in action=allow program=""{app}\LanSpeak.exe"" enable=yes profile=any remoteip=localsubnet"; Flags: runhidden
 Filename: "{app}\LanSpeak.exe"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags: nowait postinstall skipifsilent
+; Actualización desde la app (/SILENT): volver a abrirla sola, como el usuario normal (no administrador)
+Filename: "{app}\LanSpeak.exe"; Flags: nowait runasoriginaluser; Check: WizardSilent
 
 [UninstallRun]
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""{#AppName}"""; Flags: runhidden; RunOnceId: "fw"

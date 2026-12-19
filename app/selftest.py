@@ -87,6 +87,26 @@ def run() -> int:
         from app.core.hotkeys import HotkeyManager
         HotkeyManager()
 
+    def updates():
+        import json
+        import ssl
+        import certifi
+        from nacl.signing import SigningKey
+        from app.core import update_key
+        from app.core.updates import SIG_CONTEXT, UpdateError, verify_manifest
+        assert len(update_key.PUBLIC_KEY) == 64, "falta la clave pública de actualizaciones"
+        ssl.create_default_context(cafile=certifi.where())
+        k = SigningKey.generate()
+        raw = json.dumps({"app": "lanspeak", "version": "9.9.9", "assets": {}}).encode()
+        verify_manifest(raw, k.sign(SIG_CONTEXT + raw).signature, k.verify_key.encode().hex())
+        try:
+            verify_manifest(raw + b" ", k.sign(SIG_CONTEXT + raw).signature, k.verify_key.encode().hex())
+        except UpdateError:
+            pass
+        else:
+            raise AssertionError("aceptó un manifiesto manipulado")
+        return "firma y HTTPS"
+
     def ui():
         from PySide6.QtCore import QSize
         from PySide6.QtGui import QGuiApplication
@@ -116,7 +136,7 @@ def run() -> int:
 
     for name, fn in (("Opus", opus), ("VP8", vp8), ("Procesado de voz", processing), ("Cifrado", crypto),
                      ("Audio", audio_devices), ("Red", network), ("Captura de pantalla", screen),
-                     ("Atajos", hotkeys), ("Interfaz", ui)):
+                     ("Atajos", hotkeys), ("Actualizaciones", updates), ("Interfaz", ui)):
         _check(name, fn, results)
 
     from app import __version__

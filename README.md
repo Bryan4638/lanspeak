@@ -172,6 +172,43 @@ Iconos de la interfaz: [Lucide](https://lucide.dev) (licencia ISC, en
 `app/ui/assets/icons`). El icono de la app se regenera con
 `uv run python packaging/make_icons.py`.
 
+## Actualizaciones
+
+La app avisa sola cuando hay una versión nueva (al abrirse y cada 6 h, o con
+**Ajustes › Buscar**), la descarga y se reinicia actualizada con un clic.
+
+**Publicar una versión:**
+
+```bash
+# 1. sube la versión en app/__init__.py (p. ej. 0.11.0) y haz commit
+git tag -a v0.11.0 -m "## Novedades
+- Lo que cambia (Markdown: lo verán tus colegas en la app)"
+git push && git push --tags
+# 2. CI construye Windows y Linux, firma el manifiesto y publica la Release
+# 3. (opcional) el .dmg de macOS, desde tu Mac:
+uv run --group build python packaging/build.py
+uv run python packaging/release_manifest.py add v0.11.0 dist/LanSpeak-0.11.0-macos-x86_64.dmg
+```
+
+**Cómo funciona:**
+- Cada Release lleva `manifest.json` (nombre, tamaño y SHA-256 de cada
+  instalador) firmado con Ed25519. La clave pública va dentro de la app
+  (`app/core/update_key.py`); la privada está en el secreto
+  `UPDATE_SIGNING_KEY` de GitHub y en `~/.config/lanspeak/update-signing.key`.
+  **Guarda una copia de esa clave**: sin ella las apps instaladas no aceptarán
+  nuevas versiones (habría que reinstalar a mano).
+- **Por la red local:** al conectarse, los colegas se cuentan qué versión
+  conocen y qué instaladores guardan. Un equipo sin internet se descarga la
+  actualización de un compañero (cada uno comparte el instalador de su sistema).
+  Venga de donde venga, se comprueba la firma y el SHA-256; si no cuadra, se
+  borra y se intenta con GitHub.
+- **Instalación:** Windows ejecuta el instalador en modo silencioso (pide
+  permiso de administrador) y reabre la app; macOS sustituye `LanSpeak.app`
+  (si está en una carpeta sin permisos, abre el `.dmg`); Linux sustituye el
+  AppImage. Desde el código fuente o el `.tar.gz` solo avisa.
+- Si la versión nueva cambia `PROTOCOL_VERSION`, el aviso se marca como
+  necesario (no se entendería con quien ya la tenga).
+
 ## Hoja de ruta
 
 | Fase | Estado |
@@ -186,3 +223,4 @@ Iconos de la interfaz: [Lucide](https://lucide.dev) (licencia ISC, en
 | 7. Supernodo de audio para salas grandes (~50) | ✅ |
 | 8. Calidad de audio (ruido, eco, atajos globales) | ✅ |
 | 9. Empaquetado (instaladores, iconos) | ✅ |
+| 10. Actualizaciones (GitHub + red local, firmadas) | ✅ |

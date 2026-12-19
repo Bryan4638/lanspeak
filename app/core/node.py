@@ -19,6 +19,7 @@ from app.core.netutil import local_ipv4_addresses
 from app.core.peers import PeerManager, PeerState
 from app.core.room_voice import RoomVoice
 from app.core.rooms import RoomsService
+from app.core.updates import UpdateService
 from app.core.video.service import VideoService
 from app.core.voice import CallManager
 from app.storage.db import Database
@@ -74,6 +75,8 @@ class Node:
         self.files.room_members = lambda: (self.rooms.my_room, self.rooms.members(self.rooms.my_room) if self.rooms.my_room else [])
         self.files.peer_name = lambda pid: self.peers.peers[pid].name if pid in self.peers.peers else pid[:8]
 
+        self.updates = UpdateService(self.peers, self.db, settings.data_dir / "updates")
+
     @property
     def addresses(self) -> list[str]:
         return local_ipv4_addresses()
@@ -86,6 +89,7 @@ class Node:
         )
         self.discovery.status = self.status
         await self.discovery.start()
+        await self.updates.start()
         self.hotkeys.set_enabled(self.db.get("hotkeys.enabled", "1") == "1")
         log.info("Nodo %s (%s) listo en %s:%d", self.nickname, self.identity.fingerprint,
                  ",".join(self.addresses), self.peers.port)
@@ -97,6 +101,7 @@ class Node:
             await self.voice.close()
             await self.rooms.leave()
             await self.files.close()
+            await self.updates.close()
         except Exception:
             log.exception("Error cerrando la voz")
         if self.discovery:

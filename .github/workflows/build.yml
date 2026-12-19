@@ -71,11 +71,38 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
+
+      - name: Notas de la versión (mensaje de la etiqueta)
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          git fetch --force origin "refs/tags/${TAG}:refs/tags/${TAG}"
+          git tag -l --format='%(contents)' "${TAG}" | sed '/-----BEGIN PGP/,$d' > notes.md
+          if [ "$(git cat-file -t "${TAG}")" != "tag" ] || [ "$(head -c1 notes.md)" = "" ] || grep -qx "LanSpeak ${TAG#v}" notes.md; then
+            echo "Mejoras y correcciones." > notes.md
+          fi
+          cat notes.md
+
       - uses: actions/download-artifact@v4
         with:
           path: out
           merge-multiple: true
+
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+
+      - name: Manifiesto de actualización firmado
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+        run: |
+          if [ -z "$UPDATE_SIGNING_KEY" ]; then
+            echo "::warning::Sin secreto UPDATE_SIGNING_KEY: la Release no tendrá actualización automática"
+          else
+            uv run --no-project --with pynacl python packaging/release_manifest.py make out --version "${GITHUB_REF_NAME#v}" --notes-file notes.md
+          fi
+
       - uses: softprops/action-gh-release@v2
         with:
           files: out/*
-          generate_release_notes: true
+          body_path: notes.md
