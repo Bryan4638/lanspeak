@@ -30,6 +30,7 @@ class MessagesModel(QAbstractListModel):
     StatusRole = Qt.UserRole + 5
     DayRole = Qt.UserRole + 6  # etiqueta de día si es el primer mensaje de ese día, si no ""
     GroupedRole = Qt.UserRole + 7  # mismo autor que el anterior y < 2 min => burbuja pegada
+    KindRole = Qt.UserRole + 8     # "" normal · "poke" toque
 
     FILE_BASE = Qt.UserRole + 50
 
@@ -49,6 +50,7 @@ class MessagesModel(QAbstractListModel):
             self.StatusRole: QByteArray(b"status"),
             self.DayRole: QByteArray(b"day"),
             self.GroupedRole: QByteArray(b"grouped"),
+            self.KindRole: QByteArray(b"kind"),
         }
 
     def rowCount(self, parent=QModelIndex()) -> int:
@@ -75,9 +77,11 @@ class MessagesModel(QAbstractListModel):
         if role == self.DayRole:
             label = day_label(m.ts)
             return label if prev is None or day_label(prev.ts) != label else ""
+        if role == self.KindRole:
+            return m.kind
         if role == self.GroupedRole:
             return bool(prev and prev.outgoing == m.outgoing and m.ts - prev.ts < 120
-                        and day_label(prev.ts) == day_label(m.ts))
+                        and day_label(prev.ts) == day_label(m.ts) and not m.kind and not prev.kind)
         return None
 
     def load(self, peer_id: str | None, messages: list[ChatMessage]) -> None:

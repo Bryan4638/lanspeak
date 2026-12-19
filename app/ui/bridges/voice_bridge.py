@@ -69,6 +69,7 @@ class VoiceBridge(QObject):
         h = node.hotkeys
         h.on_changed.append(self.hotkeysChanged.emit)
         h.on_ptt.append(self.setPtt)
+        self.on_self_toggle: list = []  # (silenciado) -> sonido de micro on/off
         h.on_action.append(lambda a: self.toggleMute() if a == "mute" else self.toggleDeafen())
         self.refreshDevices()
 
@@ -322,6 +323,8 @@ class VoiceBridge(QObject):
         async def go():
             await self._v.set_muted(not self._v.muted)
             await self._sync_room_flags()
+            for cb in self.on_self_toggle:
+                cb(self._v.muted)
         self._run(go())
 
     @Slot()
@@ -329,6 +332,8 @@ class VoiceBridge(QObject):
         async def go():
             await self._v.set_deafened(not self._v.deafened)
             await self._sync_room_flags()
+            for cb in self.on_self_toggle:
+                cb(self._v.deafened)
         self._run(go())
 
     @Slot(bool)

@@ -35,11 +35,13 @@ class ChatMessage:
     ts: float
     status: str
     fid: str | None = None  # mensaje que representa un archivo
+    kind: str = ""          # "" normal · "poke" = enviado con un toque
 
     @classmethod
     def from_row(cls, row: tuple) -> ChatMessage:
         mid, peer_id, outgoing, text, ts, status, *rest = row
-        return cls(mid, peer_id, bool(outgoing), text, ts, status, rest[0] if rest else None)
+        return cls(mid, peer_id, bool(outgoing), text, ts, status,
+                   rest[0] if rest else None, (rest[1] if len(rest) > 1 else "") or "")
 
 
 class ChatService:
@@ -153,6 +155,15 @@ class ChatService:
         if self.db.add_message(fid, peer_id, outgoing, name, msg.ts, status, fid):
             self._emit_message(msg)
         return msg
+
+    def add_poke_message(self, peer_id: str, mid: str, text: str, outgoing: bool) -> ChatMessage | None:
+        """Deja constancia en el chat de un toque (enviado o recibido)."""
+        status = "delivered" if outgoing else "received"
+        msg = ChatMessage(mid, peer_id, outgoing, text, time.time(), status, None, "poke")
+        if self.db.add_message(mid, peer_id, outgoing, text, msg.ts, status, None, "poke"):
+            self._emit_message(msg)
+            return msg
+        return None
 
     def _emit_message(self, msg: ChatMessage) -> None:
         for cb in self.on_message:

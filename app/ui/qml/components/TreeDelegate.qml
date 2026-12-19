@@ -120,6 +120,10 @@ ItemDelegate {
                 Icon { visible: d.role === "admin"; name: "star"; size: 13; color: "#F5C451"; anchors.verticalCenter: parent.verticalCenter }
                 Icon { visible: d.muted && !d.deafened; name: "mic-off"; size: 13; color: Theme.busy; anchors.verticalCenter: parent.verticalCenter }
                 Icon { visible: d.deafened; name: "headphone-off"; size: 13; color: Theme.busy; anchors.verticalCenter: parent.verticalCenter }
+                Icon {  // colega silenciado por mí
+                    visible: d.kind === "user" && !d.mine && (sounds.mutedRevision, sounds.isMuted(d.peerId))
+                    name: "bell-off"; size: 12; color: Theme.textFaint; anchors.verticalCenter: parent.verticalCenter
+                }
                 StatusDot {
                     visible: d.roomId === "" && d.connected
                     status: d.status; size: 8; border.width: 0

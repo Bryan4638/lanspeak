@@ -23,6 +23,7 @@ from app.ui.bridges.files_bridge import FilesBridge
 from app.ui.bridges.messages_model import MessagesModel
 from app.ui.bridges.peers_model import PeersModel
 from app.ui.bridges.pokes_bridge import PokesBridge
+from app.ui.bridges.sounds_bridge import SoundsBridge
 from app.ui.bridges.rooms_bridge import RoomsBridge
 from app.ui.bridges.updates_bridge import UpdatesBridge
 from app.ui.bridges.video_bridge import VideoBridge, VideoView
@@ -81,7 +82,9 @@ class UI:
         self.files = FilesBridge(node, lambda fid: (self.messages.refresh_file(fid), self.rooms.messages.refresh_file(fid)))
         self.video = VideoBridge(node, self.model)
         self.updates = UpdatesBridge(node)
-        self.pokes = PokesBridge(node)
+        self.sounds = SoundsBridge(node)
+        self.pokes = PokesBridge(node, self.sounds)
+        self.voice.on_self_toggle.append(self.sounds.self_toggle)
         self.notifier = Notifier(node.db)
         self.notifier.quitRequested.connect(lambda: [w.close() for w in QGuiApplication.allWindows()])
         # Instalar una actualización: cerrar la ventana dispara el apagado ordenado
@@ -93,7 +96,7 @@ class UI:
         self.engine.warnings.connect(lambda ws: [logging.warning("QML: %s", w.toString()) for w in ws])
         ctx = self.engine.rootContext()
         for name, obj in (("app", self.app), ("peersModel", self.model), ("messagesModel", self.messages),
-                          ("voice", self.voice), ("rooms", self.rooms), ("files", self.files), ("video", self.video), ("updates", self.updates), ("notifier", self.notifier), ("pokes", self.pokes),
+                          ("voice", self.voice), ("rooms", self.rooms), ("files", self.files), ("video", self.video), ("updates", self.updates), ("notifier", self.notifier), ("pokes", self.pokes), ("sounds", self.sounds),
                           ("treeModel", self.rooms.tree), ("roomMessagesModel", self.rooms.messages)):
             ctx.setContextProperty(name, obj)
         self.engine.load(QUrl.fromLocalFile(str(QML_DIR / "Main.qml")))
@@ -103,6 +106,7 @@ class UI:
         """Destruye la interfaz antes que los puentes (evita avisos de 'null' al salir)."""
         self.window = None
         self.notifier.close()
+        self.sounds.close()
         self.engine.deleteLater()
         self.engine = None
 

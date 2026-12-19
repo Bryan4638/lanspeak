@@ -76,7 +76,7 @@ class Node:
         self.files.room_members = lambda: (self.rooms.my_room, self.rooms.members(self.rooms.my_room) if self.rooms.my_room else [])
         self.files.peer_name = lambda pid: self.peers.peers[pid].name if pid in self.peers.peers else pid[:8]
 
-        self.pokes = PokeService(self.peers)
+        self.pokes = PokeService(self.peers, self.chat)
         self.updates = UpdateService(self.peers, self.db, settings.data_dir / "updates")
 
     @property

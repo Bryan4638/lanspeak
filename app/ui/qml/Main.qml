@@ -31,10 +31,12 @@ ApplicationWindow {
         }
         function onPasswordRequired(roomId, name) { passwordDialog.ask(roomId, name) }
         function onNotify(msg) { toast.show(msg) }
-        function onRoomMessage(author, text) {
+        function onRoomMessage(author, text, senderId) {
             if (!(win.active && win.view === "room")) {
-                win.alert(0)
+                sounds.message(senderId)
                 toast.show(author + ": " + (text.length > 60 ? text.substring(0, 60) + "…" : text), "message-square")
+                if (sounds.isMuted(senderId)) return
+                win.alert(0)
                 if (!win.active && app.status !== "busy")
                     notifier.notify(author + " · " + rooms.myRoomName, text, "room", "room")
             }
@@ -44,12 +46,14 @@ ApplicationWindow {
     Connections {
         target: app
         function onNotify(msg) { toast.show(msg) }
-        function onIncomingMessage(peerId, name, text) {
+        function onIncomingMessage(peerId, name, text, kind) {
             if (win.active && win.view === "chat" && peerId === app.currentId) {
                 app.markCurrentRead()
-            } else {
-                win.alert(0)  // rebota el icono del dock / parpadea la barra de tareas
+            } else if (kind !== "poke") {  // los toques ya avisan con su ventana y su sonido
+                sounds.message(peerId)
                 toast.show(name + ": " + (text.length > 60 ? text.substring(0, 60) + "…" : text), "message-circle")
+                if (sounds.isMuted(peerId)) return  // silenciado: sin notificación ni rebote
+                win.alert(0)  // rebota el icono del dock / parpadea la barra de tareas
                 if (!win.active && app.status !== "busy")
                     notifier.notify(name, text, "peer:" + peerId, "msg:" + peerId)
             }
@@ -78,6 +82,7 @@ ApplicationWindow {
     Connections {
         target: voice
         function onIncomingCall(name) {
+            if (sounds.isMuted(voice.callPeerId)) return  // silenciado: sale el aviso, sin tono ni notificación
             win.alert(0); win.raise(); win.requestActivate()
             if (!win.active) notifier.notify("Llamada de " + name, "Llamada de voz entrante · abre LanSpeak para contestar", "call", "call")
         }
@@ -162,6 +167,15 @@ ApplicationWindow {
         background: Rectangle { implicitWidth: 210; color: Theme.surfaceAlt; radius: Theme.radius; border.color: Theme.border }
         MenuEntry { text: "Enviar mensaje"; onTriggered: win.openPeer(userMenu.peerId) }
         MenuEntry { text: "Dar un toque…"; visible: userMenu.connected; onTriggered: pokeDialog.ask(userMenu.peerId, userMenu.name) }
+        MenuEntry {
+            readonly property bool isMuted: (sounds.mutedRevision, sounds.isMuted(userMenu.peerId))
+            text: isMuted ? "Quitar silencio" : "Silenciar llamadas y mensajes"
+            onTriggered: {
+                const was = isMuted
+                sounds.setMuted(userMenu.peerId, !was)
+                toast.show(was ? userMenu.name + " ya no está silenciado" : "Has silenciado a " + userMenu.name, was ? "bell-ring" : "bell-off")
+            }
+        }
         MenuEntry {
             text: "Llamada privada"
             visible: userMenu.connected && voice.callState === "" && rooms.myRoomId === ""

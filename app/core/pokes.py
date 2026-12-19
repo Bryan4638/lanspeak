@@ -16,6 +16,9 @@ from collections.abc import Callable
 
 from app.core.peers import PeerManager
 
+if False:  # solo para el tipado
+    from app.core.chat import ChatService
+
 log = logging.getLogger(__name__)
 
 POKE = "poke"          # {t, id, text}
@@ -26,8 +29,12 @@ ACK_TIMEOUT = 4.0
 
 
 class PokeService:
-    def __init__(self, peers: PeerManager) -> None:
+    def __init__(self, peers: PeerManager, chat: ChatService | None = None) -> None:
         self.peers = peers
+        self.chat = chat  # si está, los toques quedan en el historial del chat
+        # Filtro opcional: (peer_id) -> True si ese colega está silenciado. El toque
+        # se acepta y queda en el chat, pero no salta en pantalla ni suena.
+        self.is_muted: Callable[[str], bool] = lambda pid: False
         self.on_poke: list[Callable[[str, str, str], None]] = []  # (peer_id, nombre, texto)
         self._last_rx: dict[str, float] = {}
         self._waiting: dict[str, asyncio.Future] = {}
@@ -44,6 +51,8 @@ class PokeService:
             if not await self.peers.send(peer_id, {"t": POKE, "id": pid, "text": text}):
                 return "offline"
             shown = await asyncio.wait_for(fut, ACK_TIMEOUT)
+            if shown and self.chat:
+                self.chat.add_poke_message(peer_id, pid, text, outgoing=True)
             return "ok" if shown else "ignored"
         except asyncio.TimeoutError:
             return "timeout"
@@ -57,15 +66,19 @@ class PokeService:
             return
         now = time.monotonic()
         shown = now - self._last_rx.get(peer_id, -1e9) >= MIN_INTERVAL
-        if shown:
+        if shown and len(pid) <= 64:
             self._last_rx[peer_id] = now
-            p = self.peers.peers.get(peer_id)
-            name = p.name if p else peer_id[:8]
-            for cb in list(self.on_poke):
-                try:
-                    cb(peer_id, name, " ".join(text.split())[:MAX_TEXT])
-                except Exception:
-                    log.exception("Error mostrando toque")
+            text = " ".join(text.split())[:MAX_TEXT]
+            if self.chat:
+                self.chat.add_poke_message(peer_id, pid, text, outgoing=False)
+            if not self.is_muted(peer_id):
+                p = self.peers.peers.get(peer_id)
+                name = p.name if p else peer_id[:8]
+                for cb in list(self.on_poke):
+                    try:
+                        cb(peer_id, name, text)
+                    except Exception:
+                        log.exception("Error mostrando toque")
         self.peers.spawn(self.peers.send(peer_id, {"t": POKE_ACK, "id": pid, "shown": shown}))
 
     def _rx_ack(self, peer_id: str, m: dict) -> None:

@@ -76,6 +76,9 @@ class Database:
             cols = {r[1] for r in self.conn.execute(f"PRAGMA table_info({table})")}
             if "fid" not in cols:
                 self.conn.execute(f"ALTER TABLE {table} ADD COLUMN fid TEXT")
+        cols = {r[1] for r in self.conn.execute("PRAGMA table_info(messages)")}
+        if "kind" not in cols:  # "" = texto/archivo · "poke" = toque
+            self.conn.execute("ALTER TABLE messages ADD COLUMN kind TEXT NOT NULL DEFAULT ''")
 
     def close(self) -> None:
         self.conn.close()
@@ -106,11 +109,12 @@ class Database:
 
     # mensajes
     def add_message(self, mid: str, peer_id: str, outgoing: bool, text: str, ts: float, status: str,
-                    fid: str | None = None) -> bool:
+                    fid: str | None = None, kind: str = "") -> bool:
         """Devuelve False si el mensaje ya existía (reenvío duplicado)."""
         cur = self.conn.execute(
-            "INSERT OR IGNORE INTO messages(mid, peer_id, outgoing, text, ts, status, fid) VALUES(?, ?, ?, ?, ?, ?, ?)",
-            (mid, peer_id, int(outgoing), text, ts, status, fid),
+            "INSERT OR IGNORE INTO messages(mid, peer_id, outgoing, text, ts, status, fid, kind) "
+            "VALUES(?, ?, ?, ?, ?, ?, ?, ?)",
+            (mid, peer_id, int(outgoing), text, ts, status, fid, kind),
         )
         self.conn.commit()
         return cur.rowcount == 1
@@ -127,7 +131,7 @@ class Database:
 
     def messages(self, peer_id: str, limit: int = 200) -> list[tuple]:
         rows = self.conn.execute(
-            "SELECT mid, peer_id, outgoing, text, ts, status, fid FROM messages WHERE peer_id=? "
+            "SELECT mid, peer_id, outgoing, text, ts, status, fid, kind FROM messages WHERE peer_id=? "
             "ORDER BY ts DESC, rowid DESC LIMIT ?",
             (peer_id, limit),
         ).fetchall()
@@ -135,8 +139,8 @@ class Database:
 
     def pending_messages(self, peer_id: str) -> list[tuple]:
         return self.conn.execute(
-            "SELECT mid, peer_id, outgoing, text, ts, status, fid FROM messages "
-            "WHERE peer_id=? AND outgoing=1 AND status='pending' AND fid IS NULL ORDER BY ts",
+            "SELECT mid, peer_id, outgoing, text, ts, status, fid, kind FROM messages "
+            "WHERE peer_id=? AND outgoing=1 AND status='pending' AND fid IS NULL AND kind='' ORDER BY ts",
             (peer_id,),
         ).fetchall()
 

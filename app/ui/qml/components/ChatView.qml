@@ -42,6 +42,10 @@ Item {
                     Text { text: Theme.statusLabel(app.currentStatus) + "  ·"; color: Theme.textMuted; font.pixelSize: 12 }
                     Icon { name: "shield-check"; size: 13; color: Theme.online; anchors.verticalCenter: parent.verticalCenter }
                     Text { text: "cifrado de extremo a extremo"; color: Theme.textMuted; font.pixelSize: 12 }
+                    Text { visible: chatMuted.on; text: "  ·"; color: Theme.textMuted; font.pixelSize: 12 }
+                    Icon { id: chatMuted; visible: on; name: "bell-off"; size: 13; color: Theme.textMuted; anchors.verticalCenter: parent.verticalCenter
+                           readonly property bool on: (sounds.mutedRevision, sounds.isMuted(app.currentId)) }
+                    Text { visible: chatMuted.on; text: "silenciado"; color: Theme.textMuted; font.pixelSize: 12 }
                 }
                 Text {
                     visible: app.peerTyping || !app.currentConnected

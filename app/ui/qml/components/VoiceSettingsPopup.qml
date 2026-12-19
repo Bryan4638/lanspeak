@@ -211,6 +211,50 @@ Popup {
                     onMoved: voice.setVadThreshold(value)
                 }
 
+                Label_ { text: "SONIDOS"; Layout.topMargin: 6 }
+                Toggle {
+                    title: "Sonidos de LanSpeak"
+                    detail: "Tono de llamada, mensajes, toques y avisos de la sala."
+                    checked: sounds.enabled
+                    onToggled: (on) => sounds.setEnabled(on)
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    enabled: sounds.enabled
+                    opacity: enabled ? 1 : 0.4
+                    spacing: 10
+                    Icon { name: "volume-2"; size: 16; color: Theme.textMuted }
+                    ThemedSlider {
+                        Layout.fillWidth: true
+                        from: 0; to: 1
+                        value: sounds.volume
+                        onMoved: sounds.setVolume(value)
+                        onPressedChanged: if (!pressed) sounds.preview()
+                    }
+                    IconButton { icon_: "play"; text: ""; implicitWidth: 32; implicitHeight: 30; tip: "Probar"; onClicked: sounds.preview() }
+                }
+                Toggle {
+                    enabled: sounds.enabled
+                    title: "Tono de llamada"
+                    detail: "Al recibir una llamada, y al llamar, conectar y colgar."
+                    checked: (sounds.volume, sounds.category("calls"))
+                    onToggled: (on) => sounds.setCategory("calls", on)
+                }
+                Toggle {
+                    enabled: sounds.enabled
+                    title: "Mensajes y toques"
+                    checked: (sounds.volume, sounds.category("messages"))
+                    onToggled: (on) => sounds.setCategory("messages", on)
+                }
+                Toggle {
+                    enabled: sounds.enabled
+                    title: "Sala y micrófono"
+                    detail: "Cuando alguien entra o sale de tu sala, y al silenciar el micro."
+                    checked: (sounds.volume, sounds.category("room"))
+                    onToggled: (on) => sounds.setCategory("room", on)
+                }
+                Hint { text: "Para silenciar a un colega concreto: clic derecho sobre él › Silenciar llamadas y mensajes." }
+
                 Label_ { text: "ACTUALIZACIONES"; Layout.topMargin: 6 }
                 RowLayout {
                     Layout.fillWidth: true
@@ -317,7 +361,7 @@ Popup {
                 Toggle {
                     enabled: notifier.available
                     title: "Notificaciones del sistema"
-                    detail: notifier.available ? "Llamadas y mensajes cuando LanSpeak está en segundo plano. En «Ocupado» solo avisan las llamadas."
+                    detail: notifier.available ? "Llamadas, mensajes y toques cuando LanSpeak está en segundo plano. En «Ocupado» solo avisan las llamadas y los toques."
                                                : "Este sistema no permite notificaciones."
                     checked: notifier.enabled
                     onToggled: (on) => notifier.setEnabled(on)

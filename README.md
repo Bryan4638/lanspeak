@@ -179,6 +179,13 @@ Iconos de la interfaz: [Lucide](https://lucide.dev) (licencia ISC, en
   con sonido**, aunque tenga LanSpeak minimizado. Se confirma la entrega y se
   ignoran los toques de un mismo colega a menos de 3 s (antispam). Ensordecido
   = sin sonido.
+- Los toques quedan en el chat con la etiqueta **Toque**.
+- **Sonidos**: tono de llamada (y de espera al llamar), al conectar y colgar,
+  mensajes, toques, colegas que entran o salen de tu sala y micro on/off. Todos
+  sintetizados, sin archivos. Volumen y categorías en Ajustes › Sonidos.
+- **Silenciar a un colega** (clic derecho › Silenciar llamadas y mensajes): sus
+  llamadas salen sin tono ni notificación, sus mensajes no suenan y sus toques
+  quedan en el chat sin saltar en pantalla.
 - **Notificaciones del sistema** para llamadas, mensajes y toques con la app en
   segundo plano (Centro de notificaciones en macOS, bandeja en Windows,
   `notify-send` en Linux). En «Ocupado» solo avisan las llamadas y los toques.

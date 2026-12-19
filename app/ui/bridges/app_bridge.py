@@ -24,7 +24,7 @@ class AppBridge(QObject):
     networkChanged = Signal()
     notify = Signal(str)  # mensajes tipo "toast"
     # Mensaje entrante: (peerId, nombre, texto). QML decide si alertar/marcar leído.
-    incomingMessage = Signal(str, str, str)
+    incomingMessage = Signal(str, str, str, str)  # peerId, nombre, texto, tipo ("" | "poke")
 
     def __init__(self, node: Node, peers_model: PeersModel, messages_model: MessagesModel, parent=None) -> None:
         super().__init__(parent)
@@ -80,7 +80,7 @@ class AppBridge(QObject):
             self._set_typing(False)
         self._peers.set_unread(m.peer_id, self._peers.unread(m.peer_id) + 1)
         p = self._peers.get(m.peer_id)
-        self.incomingMessage.emit(m.peer_id, p.name if p else "?", m.text)
+        self.incomingMessage.emit(m.peer_id, p.name if p else "?", m.text, m.kind)
 
     def _chat_status(self, peer_id: str, mid: str, status: str) -> None:
         if peer_id == self._msgs.peer_id:

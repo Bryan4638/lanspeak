@@ -94,7 +94,7 @@ class RoomsBridge(QObject):
     speakingChanged = Signal()
     passwordRequired = Signal(str, str)  # (roomId, nombre)
     notify = Signal(str)
-    roomMessage = Signal(str, str)  # (autor, texto) de otros, para avisos
+    roomMessage = Signal(str, str, str)  # (autor, texto, id del autor) de otros, para avisos
 
     def __init__(self, node: Node, peers_model: PeersModel, parent=None) -> None:
         super().__init__(parent)
@@ -154,7 +154,7 @@ class RoomsBridge(QObject):
     def _message(self, m: RoomMessage) -> None:
         self.messages.append(m)
         if m.sender_id != self._node.identity.peer_id:
-            self.roomMessage.emit(m.sender_name, m.text)
+            self.roomMessage.emit(m.sender_name, m.text, m.sender_id)
 
     def _left(self, room_id: str, reason: str) -> None:
         room = self._r.state.rooms.get(room_id)
