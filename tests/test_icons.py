@@ -23,7 +23,7 @@ def qapp():
 def used_icons() -> set[str]:
     names = set()
     for f in QML.rglob("*.qml"):
-        src = f.read_text()
+        src = f.read_text(encoding="utf-8")
         for expr in NAME_RE.findall(src):
             if "Icon" in src or "RoundIcon" in src or "IconButton" in src:
                 names.update(STR_RE.findall(expr))

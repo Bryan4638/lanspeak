@@ -1,4 +1,5 @@
-# Genera los instaladores de LanSpeak en Windows, macOS (Intel y Apple Silicon) y Linux.
+# Genera los instaladores de LanSpeak para Windows y Linux.
+# (El .dmg de macOS se construye en un Mac con `packaging/build.py` y se sube a la Release.)
 # - Cada push/PR: construye y pasa la autocomprobación; los instaladores quedan como artefactos.
 # - Al subir una etiqueta v* (p. ej. `git tag v0.9.0 && git push --tags`): crea una Release con todos.
 name: build
@@ -20,8 +21,6 @@ jobs:
       matrix:
         include:
           - os: windows-latest
-          - os: macos-14        # Apple Silicon (arm64)
-          - os: macos-13        # Intel (x86_64)
           - os: ubuntu-22.04    # glibc 2.35: funciona en Ubuntu 22.04+, Debian 12+, Fedora 36+…
     runs-on: ${{ matrix.os }}
     steps:
