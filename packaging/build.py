@@ -132,7 +132,7 @@ def main() -> None:
     builder = {"darwin": build_macos, "win32": build_windows}.get(sys.platform, build_linux)
     result = builder()
     size = result.stat().st_size / 1e6
-    print(f"\n✔ {result.name}  ({size:.0f} MB)\n  {result}")
+    print(f"\nListo: {result.name}  ({size:.0f} MB)\n  {result}")
 
 
 if __name__ == "__main__":
