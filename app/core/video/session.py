@@ -23,6 +23,7 @@ import socket
 import struct
 import threading
 import time
+from collections import deque
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
@@ -34,7 +35,7 @@ from nacl.secret import SecretBox
 
 from app.core.video import Profile
 from app.core.video.codec import VideoDecoder, VideoEncoder, fit_size, is_keyframe
-from app.core.video.packets import Reassembler, fragment, parse, sub_packet
+from app.core.video.packets import Reassembler, SendCache, fragment, nack_packet, parse, sub_packet
 from app.core.video.sources import VideoSource
 
 log = logging.getLogger(__name__)
@@ -44,6 +45,9 @@ SUB_INTERVAL = 1.0
 SUB_EXPIRY = 3.5
 STREAM_TIMEOUT = 2.5
 KEY_THROTTLE = 0.3
+NACK_TICK = 0.01        # cada cuánto se revisa si falta algo por pedir
+BURST = 24              # datagramas seguidos antes de ceder (no saturar el WiFi)
+BURST_PAUSE = 0.002
 PREVIEW_WIDTH = 480
 PREVIEW_FPS = 15
 
@@ -145,7 +149,16 @@ class VideoSession:
         self._source: VideoSource | None = None
         self._sender: _Sender | None = None
         self._last_key_force = 0.0
+        # Numeración de frames continua durante toda la sesión: si cada vez que se
+        # vuelve a compartir empezara de 0, el receptor (que descarta lo «viejo»)
+        # ignoraría todo hasta alcanzar el número anterior.
+        self._next_fid = 0
+        self._cache = SendCache()
+        self._outq: deque[tuple[bytes, tuple[str, int]]] = deque()
+        self._draining = False
+        self._nack_task: asyncio.Task | None = None
         self.tx_packets = 0
+        self.resent = 0
         self.rx_packets = 0
 
         self.on_frame: Callable[[str, np.ndarray, bool], None] = lambda pid, img, mirror: None
@@ -162,6 +175,7 @@ class VideoSession:
             except OSError:
                 pass
         self._task = asyncio.ensure_future(self._tick())
+        self._nack_task = asyncio.ensure_future(self._nack_loop())
         return self.port
 
     @property
@@ -170,9 +184,11 @@ class VideoSession:
 
     def close(self) -> None:
         self.stop_source()
-        if self._task:
-            self._task.cancel()
-            self._task = None
+        for t in (self._task, self._nack_task):
+            if t:
+                t.cancel()
+        self._task = self._nack_task = None
+        self._outq.clear()
         if self._proto and self._proto.transport:
             self._proto.transport.close()
         self._proto = None
@@ -196,12 +212,16 @@ class VideoSession:
             self._threadsafe(self.on_frame, "me", img, mirror)
 
         self._sender = _Sender(profile, source.mirror, out, preview, lambda: bool(self._subs))
+        self._sender.fid = self._next_fid
         self._source = source
         source.start(self._sender)
 
     def stop_source(self) -> None:
         if self._source:
             self._source.stop()
+        if self._sender:
+            # margen por si el hilo de captura aún numera algún frame al parar
+            self._next_fid = self._sender.fid + 100
         self._source = self._sender = None
 
     def _threadsafe(self, fn, *args) -> None:
@@ -219,13 +239,39 @@ class VideoSession:
     def _send_frags(self, frags: list[bytes]) -> None:
         if not self._proto or not self._proto.transport or not self._subs:
             return
+        self._cache.add(frags)  # por si hay que reenviar algún fragmento
         targets = [addr for addr, _ in self._subs.values()]
-        tr = self._proto.transport
+        out = []
         for f in frags:
             dg = self._datagram(f)
-            for addr in targets:
-                tr.sendto(dg, addr)
+            out.extend((dg, addr) for addr in targets)
             self.tx_packets += 1
+        self._enqueue(out)
+
+    def _enqueue(self, items: list[tuple[bytes, tuple[str, int]]]) -> None:
+        """Envía en tandas de BURST: un frame grande de golpe desborda colas del WiFi."""
+        self._outq.extend(items)
+        if not self._draining:
+            self._drain()
+
+    def _drain(self) -> None:
+        tr = self._proto.transport if self._proto else None
+        if not tr:
+            self._outq.clear()
+            self._draining = False
+            return
+        for _ in range(min(BURST, len(self._outq))):
+            dg, addr = self._outq.popleft()
+            tr.sendto(dg, addr)
+        self._draining = bool(self._outq)
+        if self._draining:
+            self._loop.call_later(BURST_PAUSE, self._drain)
+
+    def _resend(self, fid: int, idxs: list[int], addr) -> None:
+        frags = self._cache.get(fid, idxs)
+        if frags:
+            self.resent += len(frags)
+            self._enqueue([(self._datagram(f), addr) for f in frags])
 
     def _send_sub(self, peer_id: str, want_key: bool) -> None:
         ep = self.peers_fn().get(peer_id)
@@ -294,15 +340,34 @@ class VideoSession:
             if new or msg[1]:
                 self._request_key()
             return
+        if msg[0] == "nack":
+            if r.peer_id in self._subs:
+                self._resend(msg[1], msg[2], addr)
+            return
         if r.peer_id not in self.watching:
             return
         _, fid, idx, cnt, key, chunk = msg
-        got = r.reasm.push(fid, idx, cnt, key, chunk)
-        if got:
-            self._decode(r, got[0])
+        for data, _key in r.reasm.push(fid, idx, cnt, key, chunk, now):
+            self._decode(r, data)
+        self._check_remote(r, now)
+
+    def _check_remote(self, r: _Remote, now: float) -> None:
+        """Pedir lo perdido (NACK) y, si ya no hay remedio, un keyframe."""
+        ep = self.peers_fn().get(r.peer_id)
+        if ep and self._proto and self._proto.transport:
+            for fid, idxs in r.reasm.tick(now):
+                self._proto.transport.sendto(self._datagram(nack_packet(fid, idxs)), ep)
         if r.reasm.need_key and now - r.last_key_req > KEY_THROTTLE:
             r.last_key_req = now
             self._send_sub(r.peer_id, True)
+
+    async def _nack_loop(self) -> None:
+        while True:
+            await asyncio.sleep(NACK_TICK)
+            now = time.monotonic()
+            for r in list(self._remotes.values()):
+                if r.peer_id in self.watching and r.reasm.max_seen > r.reasm.last:
+                    self._check_remote(r, now)
 
     def _decode(self, r: _Remote, data: bytes) -> None:
         convert = r.backlog <= 1  # si vamos atrasados, decodificar sin pintar

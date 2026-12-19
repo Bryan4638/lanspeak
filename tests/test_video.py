@@ -9,7 +9,7 @@ import pytest
 
 from app.core import video as V
 from app.core.video.codec import VideoDecoder, VideoEncoder, fit_size, is_keyframe
-from app.core.video.packets import MTU_PAYLOAD, Reassembler, fragment, parse
+from app.core.video.packets import MTU_PAYLOAD, Reassembler, SendCache, fragment, nack_packet, parse
 from app.core.video.service import VideoService
 from app.core.video.sources import PatternSource
 from tests.test_peers import wait_for
@@ -42,26 +42,100 @@ def test_fit_size_keeps_aspect():
     assert fit_size(320, 240, V.CAMERA) == (320, 240)  # nunca agranda
 
 
-def test_fragment_and_reassemble_with_loss():
-    r = Reassembler()
+class Feeder:
+    """Mete fragmentos en un Reassembler con un reloj controlado."""
+
+    def __init__(self):
+        self.r, self.t, self.sent = Reassembler(), 100.0, {}
+
+    def feed(self, fid, data, key, skip=()):
+        self.sent[fid] = fragment(fid, data, key)
+        out = []
+        for i, p in enumerate(self.sent[fid]):
+            if i not in skip:
+                out += self.r.push(*parse(p)[1:], now=self.t)
+        return out
+
+    def resend(self, fid, idxs):
+        frags = self.sent[fid] if not idxs else [self.sent[fid][i] for i in idxs]
+        out = []
+        for p in frags:
+            out += self.r.push(*parse(p)[1:], now=self.t)
+        return out
+
+    def wait(self, dt):
+        self.t += dt
+        return self.r.tick(self.t)
+
+
+def test_fragment_and_reassemble_in_order():
+    f = Feeder()
     big = os.urandom(MTU_PAYLOAD * 3 + 10)
+    assert f.feed(1, b"delta", False) == [] and f.r.need_key  # sin keyframe no se decodifica
+    assert f.feed(2, big, True) == [(big, True)] and not f.r.need_key
+    assert f.feed(3, b"d3", False) == [(b"d3", False)]
 
-    def feed(fid, data, key, skip=()):
-        res = None
-        for i, p in enumerate(fragment(fid, data, key)):
-            if i in skip:
-                continue
-            m = parse(p)
-            res = r.push(*m[1:]) or res
-        return res
 
-    assert feed(1, b"delta", False) is None and r.need_key  # sin keyframe no se decodifica
-    assert feed(2, big, True) == (big, True) and not r.need_key
-    assert feed(3, b"d3", False) == (b"d3", False)
-    feed(4, big, False, skip={1})  # se pierde un fragmento del frame 4
-    assert feed(5, b"d5", False) is None and r.need_key  # hueco → esperar keyframe
-    assert feed(6, b"k", True) == (b"k", True)
-    assert feed(7, b"d7", False) == (b"d7", False)
+def test_lost_fragment_is_requested_and_recovered():
+    f = Feeder()
+    big = os.urandom(MTU_PAYLOAD * 3 + 10)
+    f.feed(1, b"k", True)
+    assert f.feed(2, big, False, skip={1}) == []           # falta el fragmento 1
+    assert f.feed(3, b"d3", False) == []                    # el 3 espera al 2 (orden)
+    nacks = f.wait(0.02)
+    assert nacks == [(2, [1])]
+    assert f.resend(2, [1]) == [(big, False), (b"d3", False)]  # llega y sale todo en orden
+    assert not f.r.need_key and f.r.recovered == 1 and f.r.lost == 0
+
+
+def test_whole_lost_frame_and_tail_loss():
+    f = Feeder()
+    big = os.urandom(MTU_PAYLOAD * 2 + 5)
+    f.feed(1, b"k", True)
+    f.sent[2] = fragment(2, b"d2", False)                   # el frame 2 no llega nunca
+    f.feed(3, big, False, skip={2})                         # y al 3 le falta el último
+    nacks = dict(f.wait(0.02))
+    assert nacks == {2: [], 3: [2]}                         # 2: entero · 3: el último
+    assert f.resend(2, []) == [(b"d2", False)]
+    assert f.resend(3, [2]) == [(big, False)]
+
+
+def test_gives_up_and_waits_for_keyframe():
+    f = Feeder()
+    f.feed(1, b"k", True)
+    f.feed(2, os.urandom(MTU_PAYLOAD * 2), False, skip={0})
+    for _ in range(Reassembler.MAX_NACKS + 2):
+        f.wait(0.06)
+    assert f.wait(Reassembler.WAIT) == [] and f.r.need_key and f.r.lost == 1
+    assert f.feed(3, b"d3", False) == []                    # delta sin base: no
+    assert f.feed(4, b"k4", True) == [(b"k4", True)]       # keyframe: recupera
+    assert f.feed(5, b"d5", False) == [(b"d5", False)]
+
+
+def test_complete_keyframe_skips_the_wait():
+    f = Feeder()
+    f.feed(1, b"k", True)
+    f.feed(2, os.urandom(MTU_PAYLOAD * 2), False, skip={0})
+    assert f.feed(3, b"k3", True) == [(b"k3", True)]       # no hace falta esperar al 2
+
+
+def test_sender_restart_is_accepted():
+    f = Feeder()
+    f.feed(1, b"k", True)
+    for i in range(2, 200):
+        f.feed(i, b"d", False)
+    assert f.feed(1, b"again", True) == [(b"again", True)]  # numeración reiniciada
+    assert f.feed(2, b"d2", False) == [(b"d2", False)]
+
+
+def test_nack_packet_and_send_cache():
+    assert parse(nack_packet(7, [1, 5, 9])) == ("nack", 7, [1, 5, 9])
+    assert parse(nack_packet(7, [])) == ("nack", 7, [])
+    assert parse(nack_packet(7, [1])[:-1]) is None          # truncado
+    c = SendCache(max_frames=3)
+    for fid in range(1, 6):
+        c.add(fragment(fid, os.urandom(MTU_PAYLOAD * 2), False))
+    assert c.get(1, []) == [] and len(c.get(5, [])) == 2 and len(c.get(5, [1, 99])) == 1
 
 
 def fast_factory(kind, device):
@@ -212,3 +286,53 @@ async def test_room_video_needs_room_key(vtrio):
     await wait_for(lambda: b.frames.get(a.id, 0) > 3, timeout=8)
     await asyncio.sleep(0.5)
     assert a.id not in c.frames
+
+
+async def test_restart_sharing_in_same_call(vab):
+    """Parar y volver a compartir (o pasar de pantalla a cámara) en la misma llamada:
+    el otro tiene que volver a ver el video, no quedarse en «Conectando…»."""
+    a, b = vab
+    assert await a.voice.start_call(b.id)
+    await wait_for(lambda: b.voice.call and b.voice.call.state == "ringing")
+    await b.voice.accept()
+    await wait_for(lambda: a.voice.call and a.voice.call.state == "active")
+
+    for i, kind in enumerate(("screen", "screen", "camera", "screen")):
+        b.frames.clear()
+        assert await a.video.start(kind)
+        await wait_for(lambda: b.voice.call.peer_video == kind)
+        # Tiene que verse enseguida, aunque antes se compartiera un buen rato
+        await wait_for(lambda: b.frames.get(a.id, 0) > 5, timeout=1.5)
+        assert b.video.streams() == [a.id]
+        if i == 0:
+            await asyncio.sleep(3)  # la primera vez se comparte ~3 s (≈90 frames)
+        await a.video.stop()
+        await wait_for(lambda: b.video.streams() == [], timeout=5)
+
+
+async def test_video_survives_packet_loss(vab, monkeypatch):
+    """Con un 5 % de paquetes perdidos (WiFi malo) el video sigue llegando: lo perdido
+    se pide y se reenvía, en vez de quedarse en «Conectando…»."""
+    import random
+
+    from app.core.video import session as vs
+    rnd = random.Random(1)
+    real = vs._Proto.datagram_received
+
+    def lossy(self, data, addr):
+        if rnd.random() >= 0.05:
+            real(self, data, addr)
+    monkeypatch.setattr(vs._Proto, "datagram_received", lossy)
+
+    a, b = vab
+    assert await a.voice.start_call(b.id)
+    await wait_for(lambda: b.voice.call and b.voice.call.state == "ringing")
+    await b.voice.accept()
+    await wait_for(lambda: a.voice.call and a.voice.call.state == "active")
+    monkeypatch.setattr(V, "PROFILES", {**V.PROFILES})
+    assert await a.video.start("screen")
+    await wait_for(lambda: b.frames.get(a.id, 0) > 40, timeout=10)
+    sess_a, sess_b = a.video.call_session, b.video.call_session
+    rem = next(iter(sess_b._remotes.values()))
+    assert sess_a.resent > 0 and rem.reasm.recovered > 0
+    assert b.video.streams() == [a.id]
