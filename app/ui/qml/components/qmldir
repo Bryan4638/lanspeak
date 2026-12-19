@@ -1,0 +1,25 @@
+singleton Theme 1.0 Theme.qml
+Avatar 1.0 Avatar.qml
+StatusDot 1.0 StatusDot.qml
+PeerDelegate 1.0 PeerDelegate.qml
+IconButton 1.0 IconButton.qml
+ChatView 1.0 ChatView.qml
+MessageBubble 1.0 MessageBubble.qml
+CallPanel 1.0 CallPanel.qml
+VoiceBar 1.0 VoiceBar.qml
+IncomingCallPopup 1.0 IncomingCallPopup.qml
+VoiceSettingsPopup 1.0 VoiceSettingsPopup.qml
+LevelMeter 1.0 LevelMeter.qml
+RoundIcon 1.0 RoundIcon.qml
+ThemedSlider 1.0 ThemedSlider.qml
+TreeDelegate 1.0 TreeDelegate.qml
+RoomView 1.0 RoomView.qml
+RoomBubble 1.0 RoomBubble.qml
+RoomDialog 1.0 RoomDialog.qml
+PasswordDialog 1.0 PasswordDialog.qml
+ThemedField 1.0 ThemedField.qml
+FileCard 1.0 FileCard.qml
+DropOverlay 1.0 DropOverlay.qml
+VideoTile 1.0 VideoTile.qml
+VideoGrid 1.0 VideoGrid.qml
+Icon 1.0 Icon.qml

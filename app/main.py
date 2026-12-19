@@ -1,0 +1,157 @@
+"""Punto de entrada: Qt + asyncio (qasync) + QML."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import logging.handlers
+import signal
+import sys
+from pathlib import Path
+
+from PySide6.QtCore import QUrl
+from PySide6.QtGui import QGuiApplication, QIcon
+from PySide6.QtQml import QQmlApplicationEngine, qmlRegisterType
+from PySide6.QtQuickControls2 import QQuickStyle
+import qasync
+
+from app import config
+from app.core.node import Node
+from app.ui.bridges.app_bridge import AppBridge
+from app.ui.bridges.files_bridge import FilesBridge
+from app.ui.bridges.messages_model import MessagesModel
+from app.ui.bridges.peers_model import PeersModel
+from app.ui.bridges.rooms_bridge import RoomsBridge
+from app.ui.bridges.video_bridge import VideoBridge, VideoView
+from app.ui.bridges.voice_bridge import VoiceBridge
+from app.ui.icons import IconProvider
+
+QML_DIR = Path(__file__).parent / "ui" / "qml"
+ICON = Path(__file__).parent / "ui" / "assets" / "icon.png"
+FROZEN = getattr(sys, "frozen", False)  # ejecutable empaquetado (PyInstaller)
+
+
+def setup_logging(settings: config.Settings) -> None:
+    """Consola (si la hay) + archivo rotativo en la carpeta de datos del perfil.
+
+    En la app empaquetada no hay terminal, así que el archivo es la única forma
+    de ver qué pasó cuando un colega reporta un problema.
+    """
+    handlers: list[logging.Handler] = []
+    if sys.stderr is not None:
+        handlers.append(logging.StreamHandler())
+    try:
+        handlers.append(logging.handlers.RotatingFileHandler(
+            settings.data_dir / "lanspeak.log", maxBytes=2_000_000, backupCount=2, encoding="utf-8"))
+    except OSError:
+        pass
+    logging.basicConfig(
+        level=logging.DEBUG if settings.debug else logging.INFO,
+        format="%(asctime)s %(levelname)-7s %(name)s: %(message)s",
+        datefmt="%H:%M:%S",
+        handlers=handlers,
+    )
+
+
+def platform_setup() -> None:
+    """Detalles de integración con el escritorio que hay que fijar antes de crear la app."""
+    if sys.platform == "win32":
+        # Icono propio en la barra de tareas (si no, Windows agrupa bajo "python")
+        try:
+            import ctypes
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("LanSpeak.LanSpeak")
+        except Exception:
+            pass
+
+
+class UI:
+    """Puentes Python ↔ QML y el motor QML con la ventana principal cargada."""
+
+    def __init__(self, node: Node) -> None:
+        qmlRegisterType(VideoView, "LanSpeak", 1, 0, "VideoView")
+        self.model = PeersModel()
+        self.messages = MessagesModel(file_lookup=node.files.get)
+        self.app = AppBridge(node, self.model, self.messages)
+        self.voice = VoiceBridge(node, self.model)
+        self.rooms = RoomsBridge(node, self.model)
+        self.files = FilesBridge(node, lambda fid: (self.messages.refresh_file(fid), self.rooms.messages.refresh_file(fid)))
+        self.video = VideoBridge(node, self.model)
+
+        self.engine = QQmlApplicationEngine()
+        self.icons = IconProvider()
+        self.engine.addImageProvider("icon", self.icons)
+        self.engine.warnings.connect(lambda ws: [logging.warning("QML: %s", w.toString()) for w in ws])
+        ctx = self.engine.rootContext()
+        for name, obj in (("app", self.app), ("peersModel", self.model), ("messagesModel", self.messages),
+                          ("voice", self.voice), ("rooms", self.rooms), ("files", self.files), ("video", self.video),
+                          ("treeModel", self.rooms.tree), ("roomMessagesModel", self.rooms.messages)):
+            ctx.setContextProperty(name, obj)
+        self.engine.load(QUrl.fromLocalFile(str(QML_DIR / "Main.qml")))
+        self.window = self.engine.rootObjects()[0] if self.engine.rootObjects() else None
+
+    def close(self) -> None:
+        """Destruye la interfaz antes que los puentes (evita avisos de 'null' al salir)."""
+        self.window = None
+        self.engine.deleteLater()
+        self.engine = None
+
+
+async def run(settings: config.Settings, app: QGuiApplication) -> int:
+    node = Node(settings)
+    ui = UI(node)
+    bridge = ui.app
+    if not ui.window:
+        logging.error("No se pudo cargar la interfaz QML")
+        return 1
+
+    await node.start()
+    bridge.network_ready()
+
+    # Al cerrar la ventana no salimos de golpe: primero se despide de los
+    # colegas y cierra la red ordenadamente, y después termina Qt.
+    quit_event = asyncio.Event()
+    app.setQuitOnLastWindowClosed(False)
+    app.lastWindowClosed.connect(quit_event.set)
+    try:
+        await quit_event.wait()
+    finally:
+        try:
+            await asyncio.wait_for(node.stop(), 5)
+        except Exception:
+            logging.exception("Error al cerrar la red")
+        ui.close()
+        await asyncio.sleep(0.05)
+    return 0
+
+
+def main(argv: list[str] | None = None) -> None:
+    args = sys.argv[1:] if argv is None else argv
+    if "--selftest" in args:
+        from app.selftest import run as selftest
+        sys.exit(selftest())
+    settings = config.parse_args(argv)
+    setup_logging(settings)
+    logging.info("%s %s (%s%s)", config.APP_NAME, config.APP_VERSION, sys.platform, ", empaquetado" if FROZEN else "")
+    platform_setup()
+    # zeroconf avisa en cada envío por interfaces sin multicast (p. ej. VPN); no es un error real.
+    logging.getLogger("zeroconf").setLevel(logging.ERROR)
+
+    QQuickStyle.setStyle("Basic")  # estilo base; el look lo da nuestro tema QML
+    app = QGuiApplication(sys.argv[:1])
+    app.setApplicationName(config.APP_NAME)
+    app.setOrganizationName(config.APP_NAME)
+    app.setApplicationVersion(config.APP_VERSION)
+    app.setDesktopFileName(config.APP_ID)  # Wayland/X11: enlaza con lanspeak.desktop (icono)
+    app.setWindowIcon(QIcon(str(ICON)))
+    # Ctrl+C en la terminal: cerrar las ventanas dispara el apagado ordenado
+    signal.signal(signal.SIGINT, lambda *_: [w.close() for w in app.allWindows()])
+
+    try:
+        code = qasync.run(run(settings, app))
+    except asyncio.CancelledError:
+        code = 0
+    sys.exit(code)
+
+
+if __name__ == "__main__":
+    main()

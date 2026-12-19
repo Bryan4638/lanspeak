@@ -1,0 +1,47 @@
+[project]
+name = "lanspeak"
+dynamic = ["version"]
+description = "Voz, chat, video y archivos en red local sin servidor (estilo TeamSpeak, P2P)"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "PySide6-Essentials>=6.8",  # sin Addons: no los necesitamos y ahorran ~200 MB
+    "qasync>=0.27",
+    "zeroconf>=0.136",
+    "pynacl>=1.5",
+    "msgpack>=1.1",
+    "sounddevice>=0.5.6",
+    "av>=19.1.0",
+    "numpy>=2.5.5",
+    "mss>=10.2.0",
+    "livekit>=1.4.0",
+    "pynput>=1.8.2",
+]
+
+[project.scripts]
+lanspeak = "app.main:main"
+
+[dependency-groups]
+build = [
+    "pyinstaller>=6.22.3",
+]
+dev = [
+    "pytest>=8",
+    "pytest-asyncio>=0.24",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.version]
+path = "app/__init__.py"
+
+[tool.hatch.build.targets.wheel]
+packages = ["app"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+markers = ["processing: usa el procesado de audio real (WebRTC)"]
+testpaths = ["tests"]

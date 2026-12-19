@@ -1,0 +1,110 @@
+"""Modelo Qt de los mensajes de la conversación abierta."""
+
+from __future__ import annotations
+
+from datetime import date, datetime
+
+from PySide6.QtCore import QAbstractListModel, QByteArray, QModelIndex, Qt
+
+from app.core.chat import ChatMessage
+from app.ui.bridges.files_bridge import FILE_ROLES, file_role
+
+MONTHS = ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic"]
+
+
+def day_label(ts: float) -> str:
+    d = datetime.fromtimestamp(ts).date()
+    delta = (date.today() - d).days
+    if delta == 0:
+        return "Hoy"
+    if delta == 1:
+        return "Ayer"
+    return f"{d.day} {MONTHS[d.month - 1]} {d.year}" if d.year != date.today().year else f"{d.day} {MONTHS[d.month - 1]}"
+
+
+class MessagesModel(QAbstractListModel):
+    MidRole = Qt.UserRole + 1
+    TextRole = Qt.UserRole + 2
+    OutgoingRole = Qt.UserRole + 3
+    TimeRole = Qt.UserRole + 4
+    StatusRole = Qt.UserRole + 5
+    DayRole = Qt.UserRole + 6  # etiqueta de día si es el primer mensaje de ese día, si no ""
+    GroupedRole = Qt.UserRole + 7  # mismo autor que el anterior y < 2 min => burbuja pegada
+
+    FILE_BASE = Qt.UserRole + 50
+
+    def __init__(self, parent=None, file_lookup=lambda fid: None) -> None:
+        super().__init__(parent)
+        self._items: list[ChatMessage] = []
+        self.peer_id: str | None = None
+        self._file_lookup = file_lookup
+
+    def roleNames(self):
+        files = {self.FILE_BASE + i: QByteArray(n.encode()) for i, n in enumerate(FILE_ROLES)}
+        return files | {
+            self.MidRole: QByteArray(b"mid"),
+            self.TextRole: QByteArray(b"text"),
+            self.OutgoingRole: QByteArray(b"outgoing"),
+            self.TimeRole: QByteArray(b"time"),
+            self.StatusRole: QByteArray(b"status"),
+            self.DayRole: QByteArray(b"day"),
+            self.GroupedRole: QByteArray(b"grouped"),
+        }
+
+    def rowCount(self, parent=QModelIndex()) -> int:
+        return 0 if parent.isValid() else len(self._items)
+
+    def data(self, index: QModelIndex, role: int = Qt.DisplayRole):
+        i = index.row()
+        if not index.isValid() or not 0 <= i < len(self._items):
+            return None
+        m = self._items[i]
+        prev = self._items[i - 1] if i > 0 else None
+        if self.FILE_BASE <= role < self.FILE_BASE + len(FILE_ROLES):
+            return file_role(self._file_lookup(m.fid) if m.fid else None, m.fid, FILE_ROLES[role - self.FILE_BASE])
+        if role == self.MidRole:
+            return m.mid
+        if role in (self.TextRole, Qt.DisplayRole):
+            return m.text
+        if role == self.OutgoingRole:
+            return m.outgoing
+        if role == self.TimeRole:
+            return datetime.fromtimestamp(m.ts).strftime("%H:%M")
+        if role == self.StatusRole:
+            return m.status
+        if role == self.DayRole:
+            label = day_label(m.ts)
+            return label if prev is None or day_label(prev.ts) != label else ""
+        if role == self.GroupedRole:
+            return bool(prev and prev.outgoing == m.outgoing and m.ts - prev.ts < 120
+                        and day_label(prev.ts) == day_label(m.ts))
+        return None
+
+    def load(self, peer_id: str | None, messages: list[ChatMessage]) -> None:
+        self.beginResetModel()
+        self.peer_id = peer_id
+        self._items = list(messages)
+        self.endResetModel()
+
+    def append(self, m: ChatMessage) -> None:
+        if m.peer_id != self.peer_id or any(x.mid == m.mid for x in self._items[-50:]):
+            return
+        n = len(self._items)
+        self.beginInsertRows(QModelIndex(), n, n)
+        self._items.append(m)
+        self.endInsertRows()
+
+    def refresh_file(self, fid: str) -> None:
+        for i in range(len(self._items) - 1, -1, -1):
+            if self._items[i].fid == fid:
+                idx = self.index(i)
+                self.dataChanged.emit(idx, idx)
+                return
+
+    def update_status(self, mid: str, status: str) -> None:
+        for i in range(len(self._items) - 1, -1, -1):
+            if self._items[i].mid == mid:
+                self._items[i].status = status
+                idx = self.index(i)
+                self.dataChanged.emit(idx, idx, [self.StatusRole])
+                return

@@ -1,0 +1,200 @@
+"""Almacenamiento local (SQLite): ajustes y peers conocidos."""
+
+from __future__ import annotations
+
+import sqlite3
+import time
+from pathlib import Path
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS settings (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS known_peers (
+    peer_id    TEXT PRIMARY KEY,
+    name       TEXT NOT NULL,
+    address    TEXT,
+    port       INTEGER,
+    first_seen REAL NOT NULL,
+    last_seen  REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS messages (
+    mid       TEXT PRIMARY KEY,
+    peer_id   TEXT NOT NULL,
+    outgoing  INTEGER NOT NULL,      -- 1 = enviado por mí
+    text      TEXT NOT NULL,
+    ts        REAL NOT NULL,         -- epoch (hora del emisor)
+    status    TEXT NOT NULL          -- pending | sent | delivered | read  (entrantes: received | read)
+);
+CREATE INDEX IF NOT EXISTS idx_messages_peer_ts ON messages(peer_id, ts);
+CREATE TABLE IF NOT EXISTS room_ops (
+    id  TEXT PRIMARY KEY,
+    raw BLOB NOT NULL,
+    sig BLOB NOT NULL
+);
+CREATE TABLE IF NOT EXISTS room_messages (
+    mid         TEXT PRIMARY KEY,
+    room_id     TEXT NOT NULL,
+    sender_id   TEXT NOT NULL,
+    sender_name TEXT NOT NULL,
+    text        TEXT NOT NULL,
+    ts          REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_room_messages ON room_messages(room_id, ts);
+CREATE TABLE IF NOT EXISTS files (
+    fid       TEXT PRIMARY KEY,
+    peer_id   TEXT NOT NULL,     -- el otro extremo (en salas: quien lo envía, o "" si soy yo)
+    room_id   TEXT,              -- NULL = chat privado
+    outgoing  INTEGER NOT NULL,
+    name      TEXT NOT NULL,
+    size      INTEGER NOT NULL,
+    path      TEXT,              -- origen (saliente) o destino final (entrante)
+    status    TEXT NOT NULL,
+    done      INTEGER NOT NULL DEFAULT 0,
+    token     BLOB NOT NULL,
+    key       BLOB NOT NULL,
+    port      INTEGER NOT NULL DEFAULT 0,
+    sha256    TEXT,
+    ts        REAL NOT NULL,
+    error     TEXT
+);
+"""
+
+
+class Database:
+    def __init__(self, path: Path) -> None:
+        self.conn = sqlite3.connect(path)
+        self.conn.execute("PRAGMA journal_mode=WAL")
+        self.conn.executescript(SCHEMA)
+        self._migrate()
+        self.conn.commit()
+
+    def _migrate(self) -> None:
+        """Columnas añadidas en versiones posteriores (bases de datos antiguas)."""
+        for table in ("messages", "room_messages"):
+            cols = {r[1] for r in self.conn.execute(f"PRAGMA table_info({table})")}
+            if "fid" not in cols:
+                self.conn.execute(f"ALTER TABLE {table} ADD COLUMN fid TEXT")
+
+    def close(self) -> None:
+        self.conn.close()
+
+    # settings
+    def get(self, key: str, default: str | None = None) -> str | None:
+        row = self.conn.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
+        return row[0] if row else default
+
+    def set(self, key: str, value: str) -> None:
+        self.conn.execute(
+            "INSERT INTO settings(key, value) VALUES(?, ?) "
+            "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            (key, value),
+        )
+        self.conn.commit()
+
+    # peers
+    def remember_peer(self, peer_id: str, name: str, address: str, port: int) -> None:
+        now = time.time()
+        self.conn.execute(
+            "INSERT INTO known_peers(peer_id, name, address, port, first_seen, last_seen) "
+            "VALUES(?, ?, ?, ?, ?, ?) ON CONFLICT(peer_id) DO UPDATE SET "
+            "name=excluded.name, address=excluded.address, port=excluded.port, last_seen=excluded.last_seen",
+            (peer_id, name, address, port, now, now),
+        )
+        self.conn.commit()
+
+    # mensajes
+    def add_message(self, mid: str, peer_id: str, outgoing: bool, text: str, ts: float, status: str,
+                    fid: str | None = None) -> bool:
+        """Devuelve False si el mensaje ya existía (reenvío duplicado)."""
+        cur = self.conn.execute(
+            "INSERT OR IGNORE INTO messages(mid, peer_id, outgoing, text, ts, status, fid) VALUES(?, ?, ?, ?, ?, ?, ?)",
+            (mid, peer_id, int(outgoing), text, ts, status, fid),
+        )
+        self.conn.commit()
+        return cur.rowcount == 1
+
+    def set_message_status(self, mid: str, status: str, peer_id: str | None = None) -> bool:
+        """Solo avanza el estado (pending < sent < delivered < read)."""
+        order = {"pending": 0, "sent": 1, "received": 1, "delivered": 2, "read": 3}
+        row = self.conn.execute("SELECT status, peer_id FROM messages WHERE mid=?", (mid,)).fetchone()
+        if not row or (peer_id and row[1] != peer_id) or order.get(row[0], 0) >= order.get(status, 0):
+            return False
+        self.conn.execute("UPDATE messages SET status=? WHERE mid=?", (status, mid))
+        self.conn.commit()
+        return True
+
+    def messages(self, peer_id: str, limit: int = 200) -> list[tuple]:
+        rows = self.conn.execute(
+            "SELECT mid, peer_id, outgoing, text, ts, status, fid FROM messages WHERE peer_id=? "
+            "ORDER BY ts DESC, rowid DESC LIMIT ?",
+            (peer_id, limit),
+        ).fetchall()
+        return rows[::-1]
+
+    def pending_messages(self, peer_id: str) -> list[tuple]:
+        return self.conn.execute(
+            "SELECT mid, peer_id, outgoing, text, ts, status, fid FROM messages "
+            "WHERE peer_id=? AND outgoing=1 AND status='pending' AND fid IS NULL ORDER BY ts",
+            (peer_id,),
+        ).fetchall()
+
+    def unread_incoming(self, peer_id: str) -> list[str]:
+        return [r[0] for r in self.conn.execute(
+            "SELECT mid FROM messages WHERE peer_id=? AND outgoing=0 AND status='received'", (peer_id,)
+        )]
+
+    def unread_counts(self) -> dict[str, int]:
+        return dict(self.conn.execute(
+            "SELECT peer_id, COUNT(*) FROM messages WHERE outgoing=0 AND status='received' GROUP BY peer_id"
+        ).fetchall())
+
+    def chat_peers(self) -> list[tuple[str, str]]:
+        """Peers con los que hay historial (para mostrarlos aunque estén desconectados)."""
+        return self.conn.execute(
+            "SELECT k.peer_id, k.name FROM known_peers k WHERE EXISTS "
+            "(SELECT 1 FROM messages m WHERE m.peer_id = k.peer_id)"
+        ).fetchall()
+
+    # salas
+    def add_room_op(self, op_id: str, raw: bytes, sig: bytes) -> None:
+        self.conn.execute("INSERT OR IGNORE INTO room_ops(id, raw, sig) VALUES(?, ?, ?)", (op_id, raw, sig))
+        self.conn.commit()
+
+    def room_ops(self) -> list[tuple[bytes, bytes]]:
+        return self.conn.execute("SELECT raw, sig FROM room_ops").fetchall()
+
+    def add_room_message(self, mid: str, room_id: str, sender_id: str, sender_name: str,
+                         text: str, ts: float, fid: str | None = None) -> bool:
+        cur = self.conn.execute(
+            "INSERT OR IGNORE INTO room_messages(mid, room_id, sender_id, sender_name, text, ts, fid) "
+            "VALUES(?, ?, ?, ?, ?, ?, ?)", (mid, room_id, sender_id, sender_name, text, ts, fid))
+        self.conn.commit()
+        return cur.rowcount == 1
+
+    def room_messages(self, room_id: str, limit: int = 200) -> list[tuple]:
+        rows = self.conn.execute(
+            "SELECT mid, room_id, sender_id, sender_name, text, ts, fid FROM room_messages WHERE room_id=? "
+            "ORDER BY ts DESC, rowid DESC LIMIT ?", (room_id, limit)).fetchall()
+        return rows[::-1]
+
+    # archivos
+    FILE_COLS = ("fid", "peer_id", "room_id", "outgoing", "name", "size", "path", "status", "done",
+                 "token", "key", "port", "sha256", "ts", "error")
+
+    def save_file(self, row: dict) -> None:
+        cols = ", ".join(self.FILE_COLS)
+        marks = ", ".join("?" for _ in self.FILE_COLS)
+        self.conn.execute(f"INSERT OR REPLACE INTO files({cols}) VALUES({marks})",
+                          tuple(row.get(c) for c in self.FILE_COLS))
+        self.conn.commit()
+
+    def files(self) -> list[dict]:
+        cur = self.conn.execute(f"SELECT {', '.join(self.FILE_COLS)} FROM files")
+        return [dict(zip(self.FILE_COLS, r)) for r in cur.fetchall()]
+
+    def known_peers(self) -> list[tuple[str, str, str, int]]:
+        return self.conn.execute(
+            "SELECT peer_id, name, address, port FROM known_peers ORDER BY last_seen DESC"
+        ).fetchall()

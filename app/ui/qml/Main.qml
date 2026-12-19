@@ -1,0 +1,483 @@
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import "components"
+
+ApplicationWindow {
+    id: win
+    width: 1100
+    height: 700
+    minimumWidth: 760
+    minimumHeight: 480
+    visible: true
+    title: app.appName + " — " + app.nickname
+    color: Theme.bg
+    font.family: Theme.font
+
+    // Qué se ve a la derecha: "" (inicio) | "chat" (privado) | "room" (mi sala)
+    property string view: ""
+    function openPeer(peerId) {
+        if (peerId === "") return
+        app.openChat(peerId); app.markCurrentRead(); view = "chat"
+    }
+
+    Connections {
+        target: rooms
+        property string lastRoom: ""
+        function onRoomChanged() {
+            if (rooms.myRoomId !== "" && rooms.myRoomId !== lastRoom) { win.view = "room"; app.openChat("") }
+            if (rooms.myRoomId === "" && win.view === "room") win.view = ""
+            lastRoom = rooms.myRoomId
+        }
+        function onPasswordRequired(roomId, name) { passwordDialog.ask(roomId, name) }
+        function onNotify(msg) { toast.show(msg) }
+        function onRoomMessage(author, text) {
+            if (!(win.active && win.view === "room")) {
+                win.alert(0)
+                toast.show(author + ": " + (text.length > 60 ? text.substring(0, 60) + "…" : text), "message-square")
+            }
+        }
+    }
+
+    Connections {
+        target: app
+        function onNotify(msg) { toast.show(msg) }
+        function onIncomingMessage(peerId, name, text) {
+            if (win.active && win.view === "chat" && peerId === app.currentId) {
+                app.markCurrentRead()
+            } else {
+                win.alert(0)  // rebota el icono del dock / parpadea la barra de tareas
+                toast.show(name + ": " + (text.length > 60 ? text.substring(0, 60) + "…" : text), "message-circle")
+            }
+        }
+    }
+    onActiveChanged: {
+        if (active) app.markCurrentRead()
+        else if (!voice.globalPtt) voice.setPtt(false)  // si se pierde el foco con Ctrl pulsado
+    }
+
+    Connections {
+        target: video
+        function onError(msg) { toast.show(msg, "triangle-alert") }
+    }
+    Shortcut {
+        sequence: "Ctrl+Shift+V"
+        enabled: video.context !== ""
+        onActivated: video.toggleCamera()
+    }
+
+    Connections {
+        target: files
+        function onError(msg) { toast.show(msg, "triangle-alert") }
+    }
+
+    Connections {
+        target: voice
+        function onIncomingCall(name) { win.alert(0); win.raise(); win.requestActivate() }
+        function onCallEnded(text) { toast.show(text, "phone-off") }
+        function onError(msg) { toast.show(msg, "triangle-alert") }
+    }
+    Shortcut { sequence: "Ctrl+Shift+M"; enabled: voice.callState === "active" || rooms.myRoomId !== ""; onActivated: voice.toggleMute() }
+    Shortcut { sequence: "Ctrl+Shift+D"; enabled: voice.callState === "active" || rooms.myRoomId !== ""; onActivated: voice.toggleDeafen() }
+
+    IncomingCallPopup {}
+    VoiceSettingsPopup { id: voiceSettings; objectName: "voiceSettings" }
+    PasswordDialog { id: passwordDialog }
+    RoomDialog { id: roomDialog; objectName: "roomDialog" }
+
+    // Esc vuelve al inicio
+    Shortcut { sequence: "Esc"; onActivated: { app.openChat(""); win.view = "" } }
+
+    // ------------------------------------------------ menús contextuales
+    component MenuEntry: MenuItem {
+        id: me_
+        property bool danger: false
+        height: visible ? implicitHeight : 0
+        contentItem: Text { text: me_.text; color: me_.danger ? Theme.busy : Theme.text; font.pixelSize: 13; leftPadding: 6 }
+        background: Rectangle { color: me_.highlighted ? Theme.surfaceHover : "transparent"; radius: 6 }
+    }
+    Menu {
+        id: roomMenu
+        property string roomId: ""
+        property string roomName: ""
+        property string role: "none"
+        readonly property bool admin: role === "owner" || role === "admin"
+        background: Rectangle { implicitWidth: 210; color: Theme.surfaceAlt; radius: Theme.radius; border.color: Theme.border }
+        MenuEntry { text: rooms.myRoomId === roomMenu.roomId ? "Ver sala" : "Entrar"; onTriggered: rooms.myRoomId === roomMenu.roomId ? win.view = "room" : rooms.join(roomMenu.roomId) }
+        MenuEntry { text: "Crear subsala…"; visible: roomMenu.admin; onTriggered: roomDialog.create(roomMenu.roomId, roomMenu.roomName) }
+        MenuEntry { text: "Editar…"; visible: roomMenu.admin && roomMenu.roomId !== "lobby"; onTriggered: roomDialog.edit(roomMenu.roomId) }
+        MenuEntry { text: "Eliminar sala"; danger: true; visible: roomMenu.admin && roomMenu.roomId !== "lobby"; onTriggered: confirmDelete.ask(roomMenu.roomId, roomMenu.roomName) }
+    }
+    Menu {
+        id: userMenu
+        property string peerId: ""
+        property string roomId: ""
+        property string name: ""
+        property bool connected: true
+        property bool canMod: false
+        property bool isOwner: false
+        property bool targetAdmin: false
+        background: Rectangle { implicitWidth: 210; color: Theme.surfaceAlt; radius: Theme.radius; border.color: Theme.border }
+        MenuEntry { text: "Enviar mensaje"; onTriggered: win.openPeer(userMenu.peerId) }
+        MenuEntry {
+            text: "Llamada privada"
+            visible: userMenu.connected && voice.callState === "" && rooms.myRoomId === ""
+            onTriggered: { win.openPeer(userMenu.peerId); voice.call(userMenu.peerId) }
+        }
+        MenuEntry { text: "Expulsar de la sala"; visible: userMenu.canMod; danger: true; onTriggered: rooms.kick(userMenu.peerId) }
+        MenuEntry { text: "Vetar en esta sala"; visible: userMenu.canMod; danger: true; onTriggered: rooms.setBanned(userMenu.roomId, userMenu.peerId, true) }
+        MenuEntry {
+            text: userMenu.targetAdmin ? "Quitar admin" : "Hacer admin"
+            visible: userMenu.isOwner && userMenu.roomId !== ""
+            onTriggered: rooms.setAdmin(userMenu.roomId, userMenu.peerId, !userMenu.targetAdmin)
+        }
+    }
+    Popup {
+        id: confirmDelete
+        property string roomId: ""
+        property string roomName: ""
+        function ask(id, name) { roomId = id; roomName = name; open() }
+        anchors.centerIn: Overlay.overlay
+        width: 360; modal: true; padding: 24
+        background: Rectangle { radius: Theme.radiusLg; color: Theme.surface; border.color: Theme.border }
+        Overlay.modal: Rectangle { color: "#99000000" }
+        contentItem: ColumnLayout {
+            spacing: 12
+            Text { text: "¿Eliminar «" + confirmDelete.roomName + "»?"; color: Theme.text; font.pixelSize: 17; font.weight: Font.Bold; Layout.fillWidth: true; wrapMode: Text.WordWrap }
+            Text { text: "También se eliminarán sus subsalas y quien esté dentro saldrá."; color: Theme.textMuted; font.pixelSize: 12; Layout.fillWidth: true; wrapMode: Text.WordWrap }
+            RowLayout {
+                Layout.alignment: Qt.AlignRight
+                IconButton { text: "Cancelar"; onClicked: confirmDelete.close() }
+                IconButton { text: "Eliminar"; primary: true; onClicked: { rooms.deleteRoom(confirmDelete.roomId); confirmDelete.close() } }
+            }
+        }
+    }
+
+    RowLayout {
+        anchors.fill: parent
+        spacing: 0
+        focus: true
+
+        // Pulsar para hablar: Ctrl mantenido. Las teclas no consumidas por los
+        // campos de texto suben hasta aquí.
+        // Ctrl en la ventana = pulsar para hablar (salvo que haya tecla global asignada)
+        Keys.onPressed: (e) => { if (!voice.globalPtt && e.key === Qt.Key_Control && !e.isAutoRepeat) voice.setPtt(true) }
+        Keys.onReleased: (e) => { if (!voice.globalPtt && e.key === Qt.Key_Control && !e.isAutoRepeat) voice.setPtt(false) }
+
+        // ============================================================ SIDEBAR
+        Rectangle {
+            Layout.preferredWidth: 300
+            Layout.fillHeight: true
+            color: Theme.surface
+
+            ColumnLayout {
+                anchors.fill: parent
+                spacing: 0
+
+                // ---- Mi perfil
+                Item {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 76
+
+                    Avatar {
+                        id: myAvatar
+                        x: 20
+                        anchors.verticalCenter: parent.verticalCenter
+                        size: 42
+                        name: app.nickname
+                        tint: app.avatarColor
+                        status: app.status
+                    }
+                    Column {
+                        anchors.left: myAvatar.right; anchors.leftMargin: 12
+                        anchors.right: gearBtn.left; anchors.rightMargin: 8
+                        anchors.verticalCenter: parent.verticalCenter
+                        spacing: 2
+
+                        TextInput {
+                            id: nickInput
+                            width: parent.width
+                            text: app.nickname
+                            color: Theme.text
+                            font.pixelSize: 15; font.weight: Font.DemiBold
+                            selectByMouse: true
+                            maximumLength: 32
+                            clip: true
+                            onEditingFinished: { app.setNickname(text); focus = false }
+                            HoverHandler { cursorShape: Qt.IBeamCursor }
+                        }
+                        Row {
+                            spacing: 4
+                            Text { text: Theme.statusLabel(app.status); color: Theme.textMuted; font.pixelSize: 12 }
+                            Icon { name: "chevron-down"; size: 13; color: Theme.textMuted; anchors.verticalCenter: parent.verticalCenter }
+                            HoverHandler { cursorShape: Qt.PointingHandCursor }
+                            TapHandler { onTapped: statusMenu.popup() }
+                        }
+                    }
+                    RoundIcon {
+                        id: gearBtn
+                        anchors.right: parent.right; anchors.rightMargin: 14
+                        anchors.verticalCenter: parent.verticalCenter
+                        size: 34; glyph: "settings"
+                        tip: "Ajustes de voz"
+                        onClicked: voiceSettings.open()
+                    }
+                    Menu {
+                        id: statusMenu
+                        background: Rectangle { implicitWidth: 180; color: Theme.surfaceAlt; radius: Theme.radius; border.color: Theme.border }
+                        Repeater {
+                            model: ["online", "away", "busy"]
+                            MenuItem {
+                                required property string modelData
+                                text: Theme.statusLabel(modelData)
+                                onTriggered: app.setStatus(modelData)
+                                contentItem: Row {
+                                    spacing: 10
+                                    leftPadding: 4
+                                    StatusDot { status: modelData; anchors.verticalCenter: parent.verticalCenter; border.width: 0 }
+                                    Text { text: Theme.statusLabel(modelData); color: Theme.text; font.pixelSize: 13 }
+                                }
+                                background: Rectangle { color: parent.highlighted ? Theme.surfaceHover : "transparent"; radius: 6 }
+                            }
+                        }
+                    }
+                }
+
+                Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.border }
+
+                // ---- Cabecera del árbol
+                RowLayout {
+                    Layout.fillWidth: true
+                    Layout.leftMargin: 20; Layout.rightMargin: 12; Layout.topMargin: 10
+                    Text {
+                        Layout.fillWidth: true
+                        text: "SALAS"
+                        color: Theme.textFaint
+                        font.pixelSize: 11; font.weight: Font.DemiBold; font.letterSpacing: 1.2
+                    }
+                    RoundIcon { size: 26; glyph: "plus"; tip: "Crear sala"; onClicked: roomDialog.create("", "") }
+                }
+
+                // ---- Árbol de salas y gente (estilo TeamSpeak)
+                ListView {
+                    id: tree
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    clip: true
+                    model: treeModel
+                    boundsBehavior: Flickable.StopAtBounds
+                    ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+
+                    delegate: TreeDelegate {
+                        width: tree.width
+                        selected: (kind === "user" && win.view === "chat" && peerId === app.currentId)
+                                  || (kind === "room" && win.view === "room" && mine)
+                        onClicked: {
+                            if (kind === "user" && !mine) win.openPeer(peerId)
+                            else if (kind === "room" && mine) win.view = "room"
+                        }
+                        onActivated: if (kind === "room") rooms.join(roomId)
+                        onMenuRequested: {
+                            if (kind === "room") {
+                                roomMenu.roomId = roomId; roomMenu.roomName = name
+                                roomMenu.role = rooms.roleIn(roomId)
+                                roomMenu.popup()
+                            } else if (kind === "user" && !mine) {
+                                userMenu.peerId = peerId; userMenu.roomId = roomId; userMenu.name = name
+                                userMenu.connected = connected
+                                userMenu.canMod = roomId !== "" && rooms.canModerate(roomId, peerId)
+                                userMenu.isOwner = roomId !== "" && rooms.roleIn(roomId) === "owner"
+                                userMenu.targetAdmin = role === "admin"
+                                userMenu.popup()
+                            }
+                        }
+                    }
+
+                    Text {
+                        anchors.bottom: parent.bottom
+                        anchors.bottomMargin: 12
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        visible: peersModel.onlineCount === 0
+                        width: parent.width - 48
+                        horizontalAlignment: Text.AlignHCenter
+                        wrapMode: Text.WordWrap
+                        text: "Aún no hay nadie más.\nAbre LanSpeak en otro equipo de la red."
+                        color: Theme.textFaint
+                        font.pixelSize: 12
+                    }
+                }
+
+                // ---- Llamada en curso
+                VoiceBar {
+                    Layout.fillWidth: true
+                    visible: voice.callState === "active" || voice.callState === "outgoing" || rooms.myRoomId !== ""
+                    onOpenChat: (peerId) => win.openPeer(peerId)
+                    onOpenRoom: win.view = "room"
+                }
+
+                // ---- Conexión manual
+                Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.border }
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    Layout.margins: 14
+                    spacing: 8
+
+                    TextField {
+                        id: manualField
+                        Layout.fillWidth: true
+                        placeholderText: "Conectar por IP:puerto"
+                        placeholderTextColor: Theme.textFaint
+                        color: Theme.text
+                        font.pixelSize: 13
+                        leftPadding: 12
+                        background: Rectangle {
+                            implicitHeight: 36
+                            radius: Theme.radius
+                            color: Theme.surfaceAlt
+                            border.color: manualField.activeFocus ? Theme.accent : Theme.border
+                        }
+                        onAccepted: { app.connectManual(text); text = "" }
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        text: "Tu dirección: " + app.localAddress
+                        color: Theme.textFaint
+                        font.pixelSize: 11
+                        elide: Text.ElideRight
+                    }
+                }
+            }
+        }
+
+        Rectangle { Layout.preferredWidth: 1; Layout.fillHeight: true; color: Theme.border }
+
+        // ======================================================= ÁREA PRINCIPAL
+        Item {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+
+            // ---- Estado vacío: radar buscando
+            Item {
+                anchors.fill: parent
+                visible: win.view === "" || (win.view === "chat" && app.currentId === "")
+
+                Item {
+                    id: radar
+                    width: 200; height: 200
+                    anchors.centerIn: parent
+                    anchors.verticalCenterOffset: -40
+
+                    Repeater {
+                        model: 3
+                        Rectangle {
+                            required property int index
+                            anchors.centerIn: parent
+                            width: 200; height: 200; radius: 100
+                            color: "transparent"
+                            border.color: Theme.accent
+                            border.width: 2
+                            scale: 0.2; opacity: 0
+                            SequentialAnimation on scale {
+                                loops: Animation.Infinite
+                                PauseAnimation { duration: index * 800 }
+                                NumberAnimation { from: 0.2; to: 1; duration: 2400; easing.type: Easing.OutCubic }
+                            }
+                            SequentialAnimation on opacity {
+                                loops: Animation.Infinite
+                                PauseAnimation { duration: index * 800 }
+                                NumberAnimation { from: 0.8; to: 0; duration: 2400 }
+                            }
+                        }
+                    }
+                    Avatar {
+                        anchors.centerIn: parent
+                        size: 64
+                        name: app.nickname
+                        tint: app.avatarColor
+                    }
+                }
+                Column {
+                    anchors.top: radar.bottom; anchors.topMargin: 24
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    spacing: 8
+                    Text {
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        text: peersModel.onlineCount === 0 ? "Buscando colegas en la red…"
+                              : peersModel.onlineCount === 1 ? "1 colega en la red"
+                              : peersModel.onlineCount + " colegas en la red"
+                        color: Theme.text
+                        font.pixelSize: 20; font.weight: Font.DemiBold
+                    }
+                    Text {
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        text: "Doble clic en una sala para entrar · clic en alguien para chatear"
+                        color: Theme.textMuted
+                        font.pixelSize: 13
+                    }
+                    Text {
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        text: "Tu huella: " + app.fingerprint
+                        color: Theme.textMuted
+                        font.pixelSize: 13
+                        font.family: Theme.mono
+                    }
+                }
+            }
+
+            // ---- Conversación
+            ChatView {
+                anchors.fill: parent
+                visible: win.view === "chat" && app.currentId !== ""
+            }
+
+            // ---- Sala
+            RoomView {
+                anchors.fill: parent
+                visible: win.view === "room" && rooms.myRoomId !== ""
+                onEditRequested: (roomId) => roomDialog.edit(roomId)
+            }
+        }
+    }
+
+    // ---- Toast
+    Rectangle {
+        id: toast
+        property alias text: toastText.text
+        property string icon: ""
+        function show(msg, icon) {
+            toast.icon = icon || ""
+            if (msg.startsWith("⚠")) { msg = msg.replace(/^⚠\uFE0F?\s*/, ""); toast.icon = "triangle-alert" }
+            text = msg; opacity = 1; toastTimer.restart()
+        }
+        anchors.horizontalCenter: parent.horizontalCenter
+        anchors.top: parent.top
+        anchors.topMargin: 76
+        width: Math.min(toastRow.implicitWidth + 32, win.width - 40)
+        height: 40
+        radius: 20
+        color: Theme.surfaceAlt
+        border.color: Theme.border
+        opacity: 0
+        visible: opacity > 0
+        Behavior on opacity { NumberAnimation { duration: 200 } }
+        Row {
+            id: toastRow
+            anchors.centerIn: parent
+            spacing: 8
+            Icon {
+                name: toast.icon
+                size: 16
+                anchors.verticalCenter: parent.verticalCenter
+                color: toast.icon === "triangle-alert" ? Theme.away : Theme.accent
+            }
+            Text {
+                id: toastText
+                anchors.verticalCenter: parent.verticalCenter
+                width: Math.min(implicitWidth, win.width - 100)
+                elide: Text.ElideRight
+                color: Theme.text; font.pixelSize: 13
+            }
+        }
+        Timer { id: toastTimer; interval: 3000; onTriggered: toast.opacity = 0 }
+    }
+}

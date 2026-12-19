@@ -1,0 +1,291 @@
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+
+// Ajustes de voz y video: dispositivos, modo de transmisión, procesado y atajos globales.
+Popup {
+    id: pop
+    anchors.centerIn: Overlay.overlay
+    width: Math.min(820, (Overlay.overlay ? Overlay.overlay.width : 900) - 40)
+    modal: true
+    padding: 24
+    background: Rectangle { radius: Theme.radiusLg; color: Theme.surface; border.color: Theme.border }
+    Overlay.modal: Rectangle { color: "#99000000" }
+
+    onOpened: { voice.refreshDevices(); video.refreshDevices(); voice.startMicTest() }
+    onClosed: { if (voice.callState !== "active") voice.stopMicTest(); if (voice.capturingKey !== "") voice.captureKey("") }
+
+    component Label_: Text { color: Theme.textMuted; font.pixelSize: 12; font.weight: Font.DemiBold; font.letterSpacing: 0.8 }
+    component Hint: Text { Layout.fillWidth: true; wrapMode: Text.WordWrap; color: Theme.textFaint; font.pixelSize: 11 }
+    component Combo: ComboBox {
+        id: cb
+        Layout.fillWidth: true
+        font.pixelSize: 13
+        background: Rectangle { implicitHeight: 36; radius: Theme.radius; color: Theme.surfaceAlt; border.color: cb.activeFocus ? Theme.accent : Theme.border }
+        contentItem: Text { leftPadding: 12; rightPadding: 30; text: cb.displayText; color: Theme.text; font: cb.font; elide: Text.ElideRight; verticalAlignment: Text.AlignVCenter }
+        popup.background: Rectangle { color: Theme.surfaceAlt; radius: Theme.radius; border.color: Theme.border }
+        delegate: ItemDelegate {
+            required property string modelData
+            required property int index
+            width: cb.width
+            highlighted: cb.highlightedIndex === index
+            contentItem: Text { text: modelData; color: Theme.text; font.pixelSize: 13; elide: Text.ElideRight }
+            background: Rectangle { color: highlighted ? Theme.surfaceHover : "transparent" }
+        }
+    }
+    component Choice: RadioButton {
+        id: rb
+        font.pixelSize: 13
+        indicator: Rectangle {
+            x: rb.leftPadding; y: (rb.height - height) / 2
+            width: 18; height: 18; radius: 9
+            color: "transparent"
+            border.width: 2
+            border.color: rb.checked ? Theme.accent : Theme.textFaint
+            Rectangle { anchors.centerIn: parent; width: 8; height: 8; radius: 4; color: Theme.accent; visible: rb.checked }
+        }
+        contentItem: Text { leftPadding: rb.indicator.width + 8; text: rb.text; color: Theme.text; font: rb.font; verticalAlignment: Text.AlignVCenter }
+    }
+    // Interruptor con título y explicación
+    component Toggle: Item {
+        id: tg
+        property string title
+        property string detail
+        property bool checked
+        signal toggled(bool on)
+        Layout.fillWidth: true
+        implicitHeight: Math.max(sw.height, txt.implicitHeight)
+        Column {
+            id: txt
+            anchors.left: parent.left; anchors.right: sw.left; anchors.rightMargin: 12
+            anchors.verticalCenter: parent.verticalCenter
+            spacing: 2
+            Text { width: parent.width; text: tg.title; color: Theme.text; font.pixelSize: 13; font.weight: Font.Medium }
+            Text { width: parent.width; text: tg.detail; color: Theme.textFaint; font.pixelSize: 11; wrapMode: Text.WordWrap; visible: text !== "" }
+        }
+        Rectangle {
+            id: sw
+            anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
+            width: 40; height: 22; radius: 11
+            color: tg.checked ? Theme.accent : Theme.surfaceAlt
+            border.color: tg.checked ? Theme.accent : Theme.border
+            opacity: tg.enabled ? 1 : 0.4
+            Behavior on color { ColorAnimation { duration: 120 } }
+            Rectangle {
+                width: 16; height: 16; radius: 8; y: 3
+                x: tg.checked ? parent.width - width - 3 : 3
+                color: "white"
+                Behavior on x { NumberAnimation { duration: 120 } }
+            }
+        }
+        MouseArea { anchors.fill: parent; enabled: tg.enabled; cursorShape: Qt.PointingHandCursor; onClicked: tg.toggled(!tg.checked) }
+    }
+    // Fila de atajo: nombre · tecla · asignar / quitar
+    component KeyRow: RowLayout {
+        id: kr
+        property string action
+        property string title
+        property string key
+        Layout.fillWidth: true
+        spacing: 8
+        opacity: enabled ? 1 : 0.45
+        readonly property bool waiting: voice.capturingKey === action
+        Text { Layout.fillWidth: true; Layout.minimumWidth: implicitWidth; text: kr.title; color: Theme.text; font.pixelSize: 13 }
+        Rectangle {
+            Layout.preferredWidth: 112; Layout.preferredHeight: 30
+            radius: Theme.radius
+            color: kr.waiting ? "#2A2150" : Theme.surfaceAlt
+            border.color: kr.waiting ? Theme.accent : Theme.border
+            Text {
+                anchors.centerIn: parent
+                text: kr.waiting ? "Pulsa una tecla…" : (kr.key !== "" ? kr.key : "Sin asignar")
+                color: kr.waiting ? Theme.accent : kr.key !== "" ? Theme.text : Theme.textFaint
+                font.pixelSize: 12; font.weight: kr.key !== "" ? Font.DemiBold : Font.Normal
+            }
+        }
+        IconButton {
+            implicitHeight: 30
+            text: kr.waiting ? "Cancelar" : "Asignar"
+            onClicked: voice.captureKey(kr.waiting ? "" : kr.action)
+        }
+        IconButton {
+            implicitHeight: 30
+            opacity: kr.key !== "" && !kr.waiting ? 1 : 0
+            enabled: opacity > 0
+            icon_: "x"; text: ""; implicitWidth: 30
+            tip: "Quitar"
+            onClicked: voice.clearKey(kr.action)
+        }
+    }
+
+    contentItem: ColumnLayout {
+        spacing: 16
+
+        RowLayout {
+            Layout.fillWidth: true
+            Text { Layout.fillWidth: true; text: "Ajustes de voz y video"; color: Theme.text; font.pixelSize: 18; font.weight: Font.Bold }
+            Text { text: app.appName + " " + app.appVersion; color: Theme.textFaint; font.pixelSize: 11 }
+        }
+
+        RowLayout {
+            visible: !voice.available
+            Layout.fillWidth: true
+            spacing: 8
+            Icon { name: "triangle-alert"; size: 16; color: Theme.busy; Layout.alignment: Qt.AlignTop }
+            Text {
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+                text: "Audio no disponible: " + voice.unavailableReason
+                color: Theme.busy; font.pixelSize: 12
+            }
+        }
+
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 28
+
+            // ------------------------------------------- columna izquierda
+            ColumnLayout {
+                Layout.fillWidth: true
+                Layout.preferredWidth: 1
+                Layout.alignment: Qt.AlignTop
+                spacing: 10
+
+                Label_ { text: "MICRÓFONO" }
+                Combo { model: voice.inputDevices; currentIndex: voice.inputIndex; onActivated: (i) => voice.setInputIndex(i) }
+
+                Label_ { text: "ALTAVOCES / AURICULARES" }
+                Combo { model: voice.outputDevices; currentIndex: voice.outputIndex; onActivated: (i) => voice.setOutputIndex(i) }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 12
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        Layout.preferredWidth: 1
+                        Label_ { text: "CÁMARA" }
+                        Combo { model: video.cameras; currentIndex: video.cameraIndex; onActivated: (i) => video.setCamera(i) }
+                    }
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        Layout.preferredWidth: 1
+                        Label_ { text: "PANTALLA" }
+                        Combo { model: video.screens; currentIndex: video.screenIndex; onActivated: (i) => video.setScreen(i) }
+                    }
+                }
+
+                Label_ { text: "MODO DE TRANSMISIÓN"; Layout.topMargin: 6 }
+                RowLayout {
+                    spacing: 16
+                    Choice { text: "Activación por voz"; checked: voice.mode === "vad"; onClicked: voice.setMode("vad") }
+                    Choice { text: "Pulsar para hablar"; checked: voice.mode === "ptt"; onClicked: voice.setMode("ptt") }
+                }
+                Hint {
+                    text: voice.mode === "vad"
+                          ? "Habla normal y mueve la marca morada justo por encima del ruido de fondo. La barra se pone verde cuando transmites."
+                          : voice.globalPtt ? "Mantén pulsada «" + voice.pttKey + "» (funciona aunque LanSpeak esté en segundo plano)."
+                          : "Mantén pulsada Ctrl con la ventana activa, o asigna una tecla global a la derecha."
+                }
+                LevelMeter {
+                    Layout.fillWidth: true
+                    level: voice.micLevel
+                    threshold: voice.mode === "vad" ? thr.value : -1
+                    active: voice.transmitting
+                }
+                ThemedSlider {
+                    id: thr
+                    visible: voice.mode === "vad"
+                    Layout.fillWidth: true
+                    from: 0; to: 1
+                    value: voice.vadThreshold
+                    onMoved: voice.setVadThreshold(value)
+                }
+            }
+
+            Rectangle { Layout.fillHeight: true; Layout.preferredWidth: 1; color: Theme.border }
+
+            // -------------------------------------------- columna derecha
+            ColumnLayout {
+                Layout.fillWidth: true
+                Layout.preferredWidth: 1
+                Layout.alignment: Qt.AlignTop
+                spacing: 12
+
+                Label_ { text: "PROCESADO DE VOZ" }
+                RowLayout {
+                    visible: !voice.processingAvailable
+                    Layout.fillWidth: true
+                    spacing: 6
+                    Icon { name: "triangle-alert"; size: 14; color: Theme.busy; Layout.alignment: Qt.AlignTop }
+                    Hint { text: "El procesado WebRTC no está disponible en este equipo."; color: Theme.busy }
+                }
+                Toggle {
+                    enabled: voice.processingAvailable
+                    title: "Supresión de ruido"
+                    detail: "Quita ventiladores, teclado y ruido ambiente."
+                    checked: voice.noiseSuppression
+                    onToggled: (on) => voice.setNoiseSuppression(on)
+                }
+                Toggle {
+                    enabled: voice.processingAvailable
+                    title: "Cancelación de eco"
+                    detail: "Para usar altavoces sin auriculares: los demás no se oyen a sí mismos."
+                    checked: voice.echoCancellation
+                    onToggled: (on) => voice.setEchoCancellation(on)
+                }
+                Toggle {
+                    enabled: voice.processingAvailable
+                    title: "Ganancia automática"
+                    detail: "Sube los micros flojos y baja los fuertes. Ajusta luego el umbral de voz."
+                    checked: voice.autoGain
+                    onToggled: (on) => voice.setAutoGain(on)
+                }
+
+                Label_ { text: "ATAJOS GLOBALES"; Layout.topMargin: 8 }
+                Toggle {
+                    title: "Activar atajos globales"
+                    detail: "Funcionan aunque LanSpeak esté minimizado o en segundo plano."
+                    checked: voice.hotkeysEnabled
+                    onToggled: (on) => voice.setHotkeysEnabled(on)
+                }
+                KeyRow { action: "ptt"; title: "Pulsar para hablar"; key: voice.pttKey; enabled: voice.hotkeysEnabled }
+                KeyRow { action: "mute"; title: "Silenciar micro"; key: voice.muteKey; enabled: voice.hotkeysEnabled }
+                KeyRow { action: "deafen"; title: "Ensordecer"; key: voice.deafenKey; enabled: voice.hotkeysEnabled }
+                Rectangle {
+                    visible: voice.hotkeysStatus !== ""
+                    Layout.fillWidth: true
+                    implicitHeight: warn.implicitHeight + 20
+                    radius: Theme.radius
+                    color: "#2A1A1C"
+                    border.color: "#5A2A2E"
+                    ColumnLayout {
+                        id: warn
+                        anchors.fill: parent; anchors.margins: 10
+                        spacing: 6
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 8
+                            Icon { name: "triangle-alert"; size: 15; color: "#FFB4B4"; Layout.alignment: Qt.AlignTop }
+                            Text {
+                                Layout.fillWidth: true
+                                text: voice.hotkeysStatus
+                                color: "#FFB4B4"; font.pixelSize: 11; wrapMode: Text.WordWrap
+                            }
+                        }
+                        IconButton {
+                            visible: Qt.platform.os === "osx"
+                            text: "Abrir ajustes de privacidad"
+                            onClicked: voice.openPermissionSettings()
+                        }
+                    }
+                }
+            }
+        }
+
+        IconButton {
+            Layout.alignment: Qt.AlignRight
+            text: "Listo"; primary: true
+            onClicked: pop.close()
+        }
+    }
+}

@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=LanSpeak
+GenericName=Voz y chat en red local
+Comment=Voz, chat, video y archivos con tus colegas de la red local, sin servidor
+Exec=LanSpeak %U
+Icon=lanspeak
+Terminal=false
+Categories=Network;Chat;InstantMessaging;AudioVideo;
+Keywords=voz;chat;teamspeak;lan;llamada;video;
+StartupWMClass=LanSpeak

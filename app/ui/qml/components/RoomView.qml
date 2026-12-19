@@ -1,0 +1,274 @@
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import QtQuick.Dialogs
+
+// Vista de la sala en la que estoy: participantes con voz + chat de grupo.
+Item {
+    id: view
+    signal editRequested(string roomId)
+
+    ColumnLayout {
+        anchors.fill: parent
+        spacing: 0
+
+        // ---------------------------------------------------------- cabecera
+        Rectangle {
+            Layout.fillWidth: true
+            Layout.preferredHeight: 64
+            color: Theme.bg
+
+            Column {
+                anchors.left: parent.left; anchors.leftMargin: 20
+                anchors.right: actions.left; anchors.rightMargin: 12
+                anchors.verticalCenter: parent.verticalCenter
+                spacing: 2
+                Row {
+                    width: parent.width
+                    spacing: 8
+                    Icon {
+                        name: rooms.myRoomLocked ? "lock" : "volume-2"
+                        size: 18; color: Theme.accent
+                        anchors.verticalCenter: parent.verticalCenter
+                    }
+                    Text {
+                        width: Math.min(implicitWidth, parent.width - 26)
+                        elide: Text.ElideRight
+                        text: rooms.myRoomName
+                        color: Theme.text
+                        font.pixelSize: 16; font.weight: Font.DemiBold
+                    }
+                }
+                Row {
+                    width: parent.width
+                    spacing: 6
+                    clip: true
+                    Text {
+                        text: (rooms.myRoomTopic !== "" ? rooms.myRoomTopic + "  ·  " : "")
+                              + rooms.myRoomMembers.length + (rooms.myRoomMembers.length === 1 ? " persona" : " personas") + "  ·"
+                        color: Theme.textMuted; font.pixelSize: 12
+                    }
+                    Icon { name: "shield-check"; size: 13; color: Theme.online; anchors.verticalCenter: parent.verticalCenter }
+                    Text { text: "cifrado"; color: Theme.textMuted; font.pixelSize: 12 }
+                    Text { visible: rooms.voiceMode === "supernode" || rooms.voiceMode === "relay"; text: "·"; color: Theme.textMuted; font.pixelSize: 12 }
+                    Icon {
+                        visible: rooms.voiceMode === "supernode" || rooms.voiceMode === "relay"
+                        name: "radio-tower"; size: 13; color: Theme.accent
+                        anchors.verticalCenter: parent.verticalCenter
+                    }
+                    Text {
+                        visible: rooms.voiceMode === "supernode" || rooms.voiceMode === "relay"
+                        text: rooms.voiceMode === "supernode" ? "tu equipo mezcla la voz de la sala" : "voz mezclada por " + rooms.supernodeName
+                        color: Theme.textMuted; font.pixelSize: 12
+                    }
+                }
+            }
+            Row {
+                id: actions
+                anchors.right: parent.right; anchors.rightMargin: 16
+                anchors.verticalCenter: parent.verticalCenter
+                spacing: 8
+                IconButton {
+                    visible: rooms.myRole === "owner" || rooms.myRole === "admin"
+                    icon_: "pencil"; text: ""; implicitWidth: 40; tip: "Editar sala"
+                    onClicked: view.editRequested(rooms.myRoomId)
+                }
+                IconButton { icon_: "paperclip"; text: ""; implicitWidth: 40; tip: "Compartir archivo con la sala (o arrástralo aquí)"; onClicked: roomPicker.open() }
+                IconButton { icon_: "log-out"; text: "Salir"; onClicked: rooms.leave() }
+            }
+            Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Theme.border }
+        }
+
+        // -------------------------------------------------- participantes
+        Rectangle {
+            Layout.fillWidth: true
+            Layout.preferredHeight: participants.height + 28
+            gradient: Gradient {
+                GradientStop { position: 0; color: "#17142B" }
+                GradientStop { position: 1; color: Theme.bg }
+            }
+
+            Flow {
+                id: participants
+                anchors.left: parent.left; anchors.right: controls.left
+                anchors.margins: 16
+                anchors.verticalCenter: parent.verticalCenter
+                spacing: 14
+
+                Repeater {
+                    model: rooms.myRoomMembers
+                    Item {
+                        id: p
+                        required property var modelData
+                        // ¿habla? yo: transmitiendo; otros: llegan paquetes de su voz
+                        property bool speaking: modelData.me ? voice.transmitting : rooms.speakingPeers.indexOf(modelData.peerId) >= 0
+                        width: 72; height: 78
+                        Rectangle {
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            y: 0
+                            width: 56; height: 56; radius: 28
+                            color: "transparent"
+                            border.width: 3; border.color: Theme.online
+                            opacity: p.speaking ? 1 : 0
+                            Behavior on opacity { NumberAnimation { duration: 100 } }
+                        }
+                        Avatar {
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            y: 4; size: 48
+                            name: p.modelData.name; tint: p.modelData.color
+                        }
+                        Rectangle {
+                            visible: p.modelData.muted || p.modelData.deafened
+                            x: 44; y: 36; width: 20; height: 20; radius: 10
+                            color: Theme.busy
+                            Icon { anchors.centerIn: parent; name: p.modelData.deafened ? "headphone-off" : "mic-off"; size: 12; color: "white" }
+                        }
+                        Text {
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            y: 60
+                            width: 72
+                            horizontalAlignment: Text.AlignHCenter
+                            elide: Text.ElideRight
+                            text: p.modelData.me ? "Tú" : p.modelData.name
+                            color: Theme.text; font.pixelSize: 12
+                        }
+                    }
+                }
+            }
+            Row {
+                id: controls
+                anchors.right: parent.right; anchors.rightMargin: 16
+                anchors.verticalCenter: parent.verticalCenter
+                spacing: 10
+                RoundIcon {
+                    glyph: video.myVideo === "camera" ? "video" : "video-off"; lit: video.myVideo === "camera"
+                    enabled: video.myVideo !== "" || video.slotsFree > 0
+                    tip: video.myVideo === "camera" ? "Apagar cámara (Ctrl+Shift+V)"
+                         : video.slotsFree > 0 ? "Encender cámara · quedan " + video.slotsFree + " de " + video.maxVideos + " huecos de video"
+                         : "La sala ya tiene " + video.maxVideos + " videos activos"
+                    onClicked: video.toggleCamera()
+                }
+                RoundIcon {
+                    glyph: "monitor-up"; lit: video.myVideo === "screen"
+                    enabled: video.myVideo !== "" || video.slotsFree > 0
+                    tip: video.myVideo === "screen" ? "Dejar de compartir pantalla"
+                         : video.slotsFree > 0 ? "Compartir pantalla con la sala" : "La sala ya tiene " + video.maxVideos + " videos activos"
+                    onClicked: video.toggleScreen()
+                }
+                RoundIcon {
+                    glyph: voice.muted ? "mic-off" : "mic"; active: voice.muted
+                    tip: voice.muted ? "Activar micrófono (Ctrl+Shift+M)" : "Silenciar (Ctrl+Shift+M)"
+                    onClicked: voice.toggleMute()
+                }
+                RoundIcon {
+                    glyph: voice.deafened ? "headphone-off" : "headphones"; active: voice.deafened
+                    tip: "Ensordecer (Ctrl+Shift+D)"
+                    onClicked: voice.toggleDeafen()
+                }
+            }
+            Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Theme.border }
+        }
+
+        // ------------------------------------------------------------- video
+        Rectangle {
+            id: videoArea
+            readonly property var roomTiles: video.context === "room" ? video.tiles : []
+            visible: roomTiles.length > 0
+            Layout.fillWidth: true
+            Layout.preferredHeight: visible ? Math.max(220, view.height * (grid.focused !== "" ? 0.62 : 0.48)) : 0
+            Behavior on Layout.preferredHeight { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
+            color: "#0B0C10"
+            VideoGrid {
+                id: grid
+                anchors.fill: parent
+                anchors.margins: 12
+                tiles: videoArea.roomTiles
+            }
+            Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Theme.border }
+        }
+
+        // --------------------------------------------------------------- chat
+        ListView {
+            id: list
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            clip: true
+            model: roomMessagesModel
+            boundsBehavior: Flickable.StopAtBounds
+            ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+            header: Item { height: 8 }
+            footer: Item { height: 12 }
+            delegate: RoomBubble { width: list.width }
+            onCountChanged: Qt.callLater(positionViewAtEnd)
+            Connections {
+                target: roomMessagesModel
+                function onModelReset() { Qt.callLater(list.positionViewAtEnd) }
+            }
+            Text {
+                anchors.centerIn: parent
+                visible: list.count === 0
+                text: "Chat de «" + rooms.myRoomName + "». Solo lo ven quienes están en la sala."
+                color: Theme.textFaint; font.pixelSize: 12
+            }
+        }
+
+        Rectangle {
+            Layout.fillWidth: true
+            Layout.preferredHeight: Math.min(160, input.implicitHeight + 32)
+            color: Theme.bg
+            Rectangle {
+                anchors.fill: parent
+                anchors.margins: 12; anchors.topMargin: 4
+                radius: 22
+                color: Theme.surface
+                border.color: input.activeFocus ? Theme.accent : Theme.border
+                ScrollView {
+                    anchors.left: parent.left; anchors.leftMargin: 6
+                    anchors.right: sendBtn.left; anchors.rightMargin: 4
+                    anchors.top: parent.top; anchors.bottom: parent.bottom
+                    TextArea {
+                        id: input
+                        placeholderText: "Mensaje para la sala…"
+                        placeholderTextColor: Theme.textFaint
+                        color: Theme.text
+                        font.pixelSize: 14
+                        wrapMode: TextArea.Wrap
+                        background: null
+                        topPadding: 10; bottomPadding: 10
+                        function submit() {
+                            if (text.trim().length === 0) return
+                            rooms.sendMessage(text); text = ""
+                        }
+                        Keys.onReturnPressed: (e) => { if (e.modifiers & Qt.ShiftModifier) e.accepted = false; else submit() }
+                        Keys.onEnterPressed: submit()
+                    }
+                }
+                RoundButton {
+                    id: sendBtn
+                    anchors.right: parent.right; anchors.rightMargin: 6
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: 34; height: 34
+                    enabled: input.text.trim().length > 0
+                    onClicked: input.submit()
+                    background: Rectangle { radius: 17; color: sendBtn.enabled ? Theme.accent : Theme.surfaceAlt }
+                    contentItem: Item {
+                        Icon { anchors.centerIn: parent; name: "send-horizontal"; size: 17; color: sendBtn.enabled ? "white" : Theme.textFaint }
+                    }
+                }
+            }
+        }
+    }
+
+    FileDialog {
+        id: roomPicker
+        title: "Compartir con «" + rooms.myRoomName + "»"
+        fileMode: FileDialog.OpenFiles
+        onAccepted: { for (const u of selectedFiles) files.shareInRoom(u.toString()) }
+    }
+    DropOverlay {
+        anchors.fill: parent
+        hint: "Suelta para compartir con la sala"
+        onFilesDropped: (urls) => { for (const u of urls) files.shareInRoom(u.toString()) }
+    }
+    onVisibleChanged: if (visible) input.forceActiveFocus()
+}

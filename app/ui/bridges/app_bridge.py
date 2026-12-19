@@ -1,0 +1,230 @@
+"""Puente entre el núcleo asyncio y QML (propiedades + slots)."""
+
+from __future__ import annotations
+
+import asyncio
+
+from PySide6.QtCore import Property, QObject, QTimer, Signal, Slot
+
+from app import config
+from app.core.chat import ChatMessage
+from app.core.node import Node
+from app.core.peers import PeerState
+from app.ui.bridges.messages_model import MessagesModel
+from app.ui.bridges.peers_model import PeersModel, avatar_color, display_status
+
+TYPING_VISIBLE_MS = 4000
+
+
+class AppBridge(QObject):
+    nicknameChanged = Signal()
+    statusChanged = Signal()
+    currentChanged = Signal()
+    typingChanged = Signal()
+    networkChanged = Signal()
+    notify = Signal(str)  # mensajes tipo "toast"
+    # Mensaje entrante: (peerId, nombre, texto). QML decide si alertar/marcar leído.
+    incomingMessage = Signal(str, str, str)
+
+    def __init__(self, node: Node, peers_model: PeersModel, messages_model: MessagesModel, parent=None) -> None:
+        super().__init__(parent)
+        self._node = node
+        self._peers = peers_model
+        self._msgs = messages_model
+        self._tasks: set[asyncio.Task] = set()
+        self._current: str = ""
+        self._typing = False
+        self._typing_timer = QTimer(self, singleShot=True, interval=TYPING_VISIBLE_MS)
+        self._typing_timer.timeout.connect(lambda: self._set_typing(False))
+
+        node.peers.on_update(self._peer_updated)
+        node.peers.on_remove(self._peer_removed)
+        node.chat.on_message.append(self._chat_message)
+        node.chat.on_status.append(self._chat_status)
+        node.chat.on_typing.append(self._chat_typing)
+
+        # Colegas con historial: visibles en la lista aunque estén desconectados.
+        for peer_id, name in node.db.chat_peers():
+            self._peers.upsert(PeerState(peer_id, name))
+        for peer_id, n in node.chat.unread_counts().items():
+            self._peers.set_unread(peer_id, n)
+
+    def _run(self, coro) -> None:
+        t = asyncio.ensure_future(coro)
+        self._tasks.add(t)
+        t.add_done_callback(self._tasks.discard)
+
+    # ------------------------------------------------------ eventos núcleo
+    def _peer_updated(self, p: PeerState) -> None:
+        self._peers.upsert(p)
+        if p.peer_id == self._current:
+            self.currentChanged.emit()
+
+    def _peer_removed(self, peer_id: str) -> None:
+        old = self._peers.get(peer_id)
+        if old and (self._node.db.messages(peer_id, 1) or peer_id == self._current):
+            self._peers.upsert(PeerState(peer_id, old.name))  # queda como desconectado
+        else:
+            self._peers.remove(peer_id)
+        if peer_id == self._current:
+            self._set_typing(False)
+            self.currentChanged.emit()
+
+    def _chat_message(self, m: ChatMessage) -> None:
+        self._msgs.append(m)
+        if m.outgoing:
+            return
+        if self._peers.get(m.peer_id) is None:
+            self._peers.upsert(PeerState(m.peer_id, "?"))
+        if m.peer_id == self._current:
+            self._set_typing(False)
+        self._peers.set_unread(m.peer_id, self._peers.unread(m.peer_id) + 1)
+        p = self._peers.get(m.peer_id)
+        self.incomingMessage.emit(m.peer_id, p.name if p else "?", m.text)
+
+    def _chat_status(self, peer_id: str, mid: str, status: str) -> None:
+        if peer_id == self._msgs.peer_id:
+            self._msgs.update_status(mid, status)
+
+    def _chat_typing(self, peer_id: str) -> None:
+        if peer_id == self._current:
+            self._set_typing(True)
+            self._typing_timer.start()
+
+    def _set_typing(self, v: bool) -> None:
+        if self._typing != v:
+            self._typing = v
+            self.typingChanged.emit()
+
+    # --------------------------------------------------------- propiedades
+    @Property(str, constant=True)
+    def appName(self) -> str:
+        return config.APP_NAME
+
+    @Property(str, constant=True)
+    def appVersion(self) -> str:
+        return config.APP_VERSION
+
+    @Property(str, notify=nicknameChanged)
+    def nickname(self) -> str:
+        return self._node.nickname
+
+    @Property(str, notify=statusChanged)
+    def status(self) -> str:
+        return self._node.status
+
+    @Property(str, constant=True)
+    def fingerprint(self) -> str:
+        return self._node.identity.fingerprint
+
+    @Property(str, constant=True)
+    def avatarColor(self) -> str:
+        return avatar_color(self._node.identity.peer_id)
+
+    def network_ready(self) -> None:
+        """Llamar tras node.start(): el puerto TCP ya es conocido."""
+        self.networkChanged.emit()
+
+    @Property(str, notify=networkChanged)
+    def localAddress(self) -> str:
+        return f"{', '.join(self._node.addresses)} : {self._node.peers.port}"
+
+    # --- conversación abierta
+    def _cur(self) -> PeerState | None:
+        return self._peers.get(self._current) if self._current else None
+
+    @Property(str, notify=currentChanged)
+    def currentId(self) -> str:
+        return self._current
+
+    @Property(str, notify=currentChanged)
+    def currentName(self) -> str:
+        p = self._cur()
+        return p.name if p else ""
+
+    @Property(str, notify=currentChanged)
+    def currentStatus(self) -> str:
+        p = self._cur()
+        return display_status(p) if p else "offline"
+
+    @Property(bool, notify=currentChanged)
+    def currentConnected(self) -> bool:
+        p = self._cur()
+        return bool(p and p.connected)
+
+    @Property(str, notify=currentChanged)
+    def currentColor(self) -> str:
+        return avatar_color(self._current) if self._current else "#7C5CFF"
+
+    @Property(str, notify=currentChanged)
+    def currentFingerprint(self) -> str:
+        p = self._cur()
+        return p.fingerprint if p else ""
+
+    @Property(str, notify=currentChanged)
+    def currentAddress(self) -> str:
+        p = self._cur()
+        if not p or not p.address:
+            return "—"
+        return f"{p.address}:{p.port}" if p.port else p.address
+
+    @Property(int, notify=currentChanged)
+    def currentLatency(self) -> int:
+        p = self._cur()
+        return p.latency_ms if p and p.latency_ms is not None else -1
+
+    @Property(bool, notify=typingChanged)
+    def peerTyping(self) -> bool:
+        return self._typing
+
+    # ------------------------------------------------------------ acciones
+    @Slot(str)
+    def setNickname(self, nick: str) -> None:
+        async def go():
+            await self._node.set_nickname(nick)
+            self.nicknameChanged.emit()
+        self._run(go())
+
+    @Slot(str)
+    def setStatus(self, status: str) -> None:
+        async def go():
+            await self._node.set_status(status)
+            self.statusChanged.emit()
+        self._run(go())
+
+    @Slot(str)
+    def connectManual(self, target: str) -> None:
+        host, _, port = target.strip().rpartition(":")
+        if not host or not port.isdigit():
+            self.notify.emit("Formato esperado: IP:puerto (ej. 192.168.1.20:50123)")
+            return
+        self._node.peers.connect_manual(host, int(port))
+        self.notify.emit(f"Conectando con {host}:{port}…")
+
+    @Slot(str)
+    def openChat(self, peer_id: str) -> None:
+        if peer_id == self._current:
+            return
+        self._current = peer_id
+        self._set_typing(False)
+        self._msgs.load(peer_id or None, self._node.chat.history(peer_id) if peer_id else [])
+        self.currentChanged.emit()
+
+    @Slot()
+    def markCurrentRead(self) -> None:
+        peer_id = self._current
+        if not peer_id or not self._peers.unread(peer_id):
+            return
+        self._peers.set_unread(peer_id, 0)
+        self._run(self._node.chat.mark_read(peer_id))
+
+    @Slot(str)
+    def sendMessage(self, text: str) -> None:
+        if self._current and text.strip():
+            self._run(self._node.chat.send_text(self._current, text))
+
+    @Slot()
+    def userTyping(self) -> None:
+        p = self._cur()
+        if p and p.connected:
+            self._run(self._node.chat.notify_typing(p.peer_id))

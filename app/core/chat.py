@@ -1,0 +1,163 @@
+"""Chat privado 1:1.
+
+* Los mensajes viajan por la conexión cifrada del peer (session.py).
+* Estados de un mensaje saliente: pending (sin conexión) → sent → delivered
+  (el otro lo guardó) → read (el otro abrió la conversación).
+* Si el colega está desconectado, el mensaje queda "pending" y se envía solo
+  en cuanto vuelva a conectarse.
+* Los mensajes tienen ID único: si llegan duplicados (reintentos) se ignoran.
+"""
+
+from __future__ import annotations
+
+import logging
+import time
+import uuid
+from collections.abc import Callable
+from dataclasses import dataclass
+
+from app.core import protocol
+from app.core.peers import PeerManager, PeerState
+from app.storage.db import Database
+
+log = logging.getLogger(__name__)
+
+MAX_TEXT = 4000
+TYPING_THROTTLE = 2.5  # segundos entre avisos de "escribiendo"
+
+
+@dataclass
+class ChatMessage:
+    mid: str
+    peer_id: str
+    outgoing: bool
+    text: str
+    ts: float
+    status: str
+    fid: str | None = None  # mensaje que representa un archivo
+
+    @classmethod
+    def from_row(cls, row: tuple) -> ChatMessage:
+        mid, peer_id, outgoing, text, ts, status, *rest = row
+        return cls(mid, peer_id, bool(outgoing), text, ts, status, rest[0] if rest else None)
+
+
+class ChatService:
+    def __init__(self, peers: PeerManager, db: Database) -> None:
+        self.peers = peers
+        self.db = db
+        self._last_typing_sent: dict[str, float] = {}
+        self._was_connected: set[str] = set()
+
+        self.on_message: list[Callable[[ChatMessage], None]] = []
+        self.on_status: list[Callable[[str, str, str], None]] = []  # (peer_id, mid, status)
+        self.on_typing: list[Callable[[str], None]] = []
+
+        peers.on_message(protocol.CHAT, self._rx_chat)
+        peers.on_message(protocol.CHAT_ACK, self._rx_ack)
+        peers.on_message(protocol.CHAT_READ, self._rx_read)
+        peers.on_message(protocol.TYPING, self._rx_typing)
+        peers.on_update(self._peer_updated)
+
+    # ------------------------------------------------------------------ API
+    def history(self, peer_id: str, limit: int = 200) -> list[ChatMessage]:
+        return [ChatMessage.from_row(r) for r in self.db.messages(peer_id, limit)]
+
+    def unread_counts(self) -> dict[str, int]:
+        return self.db.unread_counts()
+
+    async def send_text(self, peer_id: str, text: str) -> ChatMessage | None:
+        text = text.strip()
+        if not text:
+            return None
+        text = text[:MAX_TEXT]
+        msg = ChatMessage(uuid.uuid4().hex, peer_id, True, text, time.time(), "pending")
+        self.db.add_message(msg.mid, peer_id, True, text, msg.ts, "pending")
+        self._emit_message(msg)
+        await self._deliver(msg)
+        return msg
+
+    async def mark_read(self, peer_id: str) -> int:
+        """Marca como leídos los mensajes recibidos de ese peer y avisa al emisor."""
+        mids = self.db.unread_incoming(peer_id)
+        if not mids:
+            return 0
+        for mid in mids:
+            self.db.set_message_status(mid, "read")
+        await self.peers.send(peer_id, {"t": protocol.CHAT_READ, "mids": mids})
+        return len(mids)
+
+    async def notify_typing(self, peer_id: str) -> None:
+        now = time.monotonic()
+        if now - self._last_typing_sent.get(peer_id, 0) < TYPING_THROTTLE:
+            return
+        self._last_typing_sent[peer_id] = now
+        await self.peers.send(peer_id, {"t": protocol.TYPING})
+
+    # -------------------------------------------------------------- envío
+    async def _deliver(self, msg: ChatMessage) -> None:
+        ok = await self.peers.send(msg.peer_id, {
+            "t": protocol.CHAT, "mid": msg.mid, "ts": msg.ts, "text": msg.text,
+        })
+        if ok and self.db.set_message_status(msg.mid, "sent"):
+            msg.status = "sent"
+            self._emit_status(msg.peer_id, msg.mid, "sent")
+
+    def _peer_updated(self, p: PeerState) -> None:
+        # Al (re)conectarse: enviar lo pendiente y confirmar lecturas que no llegaron.
+        if p.connected and p.peer_id not in self._was_connected:
+            self._was_connected.add(p.peer_id)
+            self.peers.spawn(self._flush(p.peer_id))
+        elif not p.connected:
+            self._was_connected.discard(p.peer_id)
+
+    async def _flush(self, peer_id: str) -> None:
+        for row in self.db.pending_messages(peer_id):
+            await self._deliver(ChatMessage.from_row(row))
+
+    # ----------------------------------------------------------- recepción
+    async def _rx_chat(self, peer_id: str, m: dict) -> None:
+        mid, text = m.get("mid"), m.get("text")
+        if not isinstance(mid, str) or not isinstance(text, str) or len(mid) > 64:
+            return
+        text = text[:MAX_TEXT]
+        # Se ordena por hora local de recepción: los relojes de cada PC pueden diferir.
+        now = time.time()
+        if self.db.add_message(mid, peer_id, False, text, now, "received"):
+            self._emit_message(ChatMessage(mid, peer_id, False, text, now, "received"))
+        # Confirmar siempre (aunque sea duplicado: el ack anterior pudo perderse)
+        await self.peers.send(peer_id, {"t": protocol.CHAT_ACK, "mid": mid})
+
+    def _rx_ack(self, peer_id: str, m: dict) -> None:
+        mid = m.get("mid")
+        if isinstance(mid, str) and self.db.set_message_status(mid, "delivered", peer_id):
+            self._emit_status(peer_id, mid, "delivered")
+
+    def _rx_read(self, peer_id: str, m: dict) -> None:
+        mids = m.get("mids")
+        if not isinstance(mids, list):
+            return
+        for mid in mids[:1000]:
+            if isinstance(mid, str) and self.db.set_message_status(mid, "read", peer_id):
+                self._emit_status(peer_id, mid, "read")
+
+    def _rx_typing(self, peer_id: str, m: dict) -> None:
+        for cb in self.on_typing:
+            cb(peer_id)
+
+    # -------------------------------------------------------------- eventos
+    def add_file_message(self, peer_id: str, fid: str, name: str, outgoing: bool) -> ChatMessage:
+        """Inserta en el historial un mensaje que representa un archivo."""
+        status = "delivered" if outgoing else "read"
+        msg = ChatMessage(fid, peer_id, outgoing, name, time.time(), status, fid)
+        if self.db.add_message(fid, peer_id, outgoing, name, msg.ts, status, fid):
+            self._emit_message(msg)
+        return msg
+
+    def _emit_message(self, msg: ChatMessage) -> None:
+        for cb in self.on_message:
+            cb(msg)
+
+    def _emit_status(self, peer_id: str, mid: str, status: str) -> None:
+        for cb in self.on_status:
+            cb(peer_id, mid, status)
