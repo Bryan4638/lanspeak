@@ -83,7 +83,7 @@ ApplicationWindow {
         target: voice
         function onIncomingCall(name) {
             if (sounds.isMuted(voice.callPeerId)) return  // silenciado: sale el aviso, sin tono ni notificación
-            win.alert(0); win.raise(); win.requestActivate()
+            win.alert(0)  // con la app en segundo plano sale además la ventana flotante (CallWindow)
             if (!win.active) notifier.notify("Llamada de " + name, "Llamada de voz entrante · abre LanSpeak para contestar", "call", "call")
         }
         function onCallChanged() { if (voice.callState !== "incoming") notifier.withdraw("call") }
@@ -127,6 +127,15 @@ ApplicationWindow {
     }
 
     IncomingCallPopup {}
+    // Llamada entrante con LanSpeak minimizado o detrás de otras apps
+    CallWindow {
+        id: callWindow
+        objectName: "callWindow"
+        anchorWindow: win
+        wanted: voice.callState === "incoming" && !(sounds.mutedRevision, sounds.isMuted(voice.callPeerId))
+                && (!win.active || win.visibility === Window.Minimized || win.visibility === Window.Hidden)
+        onAnswered: win.bringToFront()
+    }
     VoiceSettingsPopup { id: voiceSettings; objectName: "voiceSettings" }
     PasswordDialog { id: passwordDialog }
     RoomDialog { id: roomDialog; objectName: "roomDialog" }

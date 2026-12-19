@@ -27,3 +27,4 @@ UpdateCard 1.0 UpdateCard.qml
 UpdatePopup 1.0 UpdatePopup.qml
 PokeWindow 1.0 PokeWindow.qml
 PokeDialog 1.0 PokeDialog.qml
+CallWindow 1.0 CallWindow.qml
