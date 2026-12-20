@@ -46,6 +46,7 @@ class VideoService:
         self.source_factory = source_factory or default_source_factory
         self.camera_device = 0
         self.screen_monitor = 1
+        self.screen_quality = "balanced"
         self.call_session: VideoSession | None = None
         self.room_session: VideoSession | None = None
         self.my_kind: str | None = None
@@ -100,6 +101,19 @@ class VideoService:
         others = [p for p, _ in self.room_videos() if p != self.peers.identity.peer_id]
         return max(0, V.MAX_ROOM_VIDEOS - len(others))
 
+    def profile(self, kind: str) -> V.Profile:
+        if kind == "screen":
+            return V.SCREEN_QUALITIES.get(self.screen_quality, V.SCREEN)
+        return V.PROFILES[kind]
+
+    async def set_screen_quality(self, quality: str) -> None:
+        """Cambia la calidad; si ya estoy compartiendo pantalla, se aplica al momento."""
+        if quality not in V.SCREEN_QUALITIES or quality == self.screen_quality:
+            return
+        self.screen_quality = quality
+        if self.my_kind == "screen":
+            await self.start("screen")
+
     # ------------------------------------------------------------- acciones
     async def start(self, kind: str) -> bool:
         if kind not in V.PROFILES:
@@ -113,14 +127,16 @@ class VideoService:
             self._error(f"Ya hay {V.MAX_ROOM_VIDEOS} videos activos en la sala (máximo para que la red aguante)")
             return False
         device = self.screen_monitor if kind == "screen" else self.camera_device
+        prof = self.profile(kind)
         try:
             src = self.source_factory(kind, device)
+            src.fps = prof.fps
         except Exception as e:
             self._error(f"No se pudo iniciar el video: {e}")
             return False
         loop = asyncio.get_running_loop()
         src.on_error = lambda msg: loop.call_soon_threadsafe(self._source_failed, src, msg)
-        s.start_source(src, V.PROFILES[kind])
+        s.start_source(src, prof)
         self.my_kind, self._my_ctx = kind, ctx
         await self._signal(kind)
         self._emit_changed()

@@ -16,6 +16,13 @@ ApplicationWindow {
 
     // Qué se ve a la derecha: "" (inicio) | "chat" (privado) | "room" (mi sala)
     property string view: ""
+    // Barra lateral plegada (solo iconos y avatares); se recuerda entre sesiones
+    property bool sidebarCollapsed: app.uiSetting("sidebarCollapsed", "0") === "1"
+    function toggleSidebar() {
+        sidebarCollapsed = !sidebarCollapsed
+        app.setUiSetting("sidebarCollapsed", sidebarCollapsed ? "1" : "0")
+    }
+    Shortcut { sequence: "Ctrl+B"; onActivated: win.toggleSidebar() }
     function openPeer(peerId) {
         if (peerId === "") return
         app.openChat(peerId); app.markCurrentRead(); view = "chat"
@@ -258,9 +265,11 @@ ApplicationWindow {
 
         // ============================================================ SIDEBAR
         Rectangle {
-            Layout.preferredWidth: 300
+            Layout.preferredWidth: win.sidebarCollapsed ? 64 : 300
+            Behavior on Layout.preferredWidth { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
             Layout.fillHeight: true
             color: Theme.surface
+            clip: true
 
             ColumnLayout {
                 anchors.fill: parent
@@ -273,7 +282,9 @@ ApplicationWindow {
 
                     Avatar {
                         id: myAvatar
-                        x: 20
+                        x: win.sidebarCollapsed ? (parent.width - width) / 2 : 20
+                        TapHandler { enabled: win.sidebarCollapsed; onTapped: statusMenu.popup() }
+                        HoverHandler { enabled: win.sidebarCollapsed; cursorShape: Qt.PointingHandCursor }
                         anchors.verticalCenter: parent.verticalCenter
                         size: 42
                         name: app.nickname
@@ -281,6 +292,7 @@ ApplicationWindow {
                         status: app.status
                     }
                     Column {
+                        visible: !win.sidebarCollapsed
                         anchors.left: myAvatar.right; anchors.leftMargin: 12
                         anchors.right: gearBtn.left; anchors.rightMargin: 8
                         anchors.verticalCenter: parent.verticalCenter
@@ -308,6 +320,7 @@ ApplicationWindow {
                     }
                     RoundIcon {
                         id: gearBtn
+                        visible: !win.sidebarCollapsed
                         anchors.right: parent.right; anchors.rightMargin: 14
                         anchors.verticalCenter: parent.verticalCenter
                         size: 34; glyph: "settings"
@@ -339,6 +352,7 @@ ApplicationWindow {
 
                 // ---- Cabecera del árbol
                 RowLayout {
+                    visible: !win.sidebarCollapsed
                     Layout.fillWidth: true
                     Layout.leftMargin: 20; Layout.rightMargin: 12; Layout.topMargin: 10
                     Text {
@@ -347,6 +361,7 @@ ApplicationWindow {
                         color: Theme.textFaint
                         font.pixelSize: 11; font.weight: Font.DemiBold; font.letterSpacing: 1.2
                     }
+                    RoundIcon { size: 26; glyph: "panel-left-close"; tip: "Plegar la barra lateral (Ctrl+B)"; onClicked: win.toggleSidebar() }
                     RoundIcon { size: 26; glyph: "plus"; tip: "Crear sala"; onClicked: roomDialog.create("", "") }
                 }
 
@@ -358,10 +373,12 @@ ApplicationWindow {
                     clip: true
                     model: treeModel
                     boundsBehavior: Flickable.StopAtBounds
-                    ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+                    Layout.topMargin: win.sidebarCollapsed ? 8 : 0
+                    ScrollBar.vertical: ScrollBar { policy: win.sidebarCollapsed ? ScrollBar.AlwaysOff : ScrollBar.AsNeeded }
 
                     delegate: TreeDelegate {
                         width: tree.width
+                        compact: win.sidebarCollapsed
                         selected: (kind === "user" && win.view === "chat" && peerId === app.currentId)
                                   || (kind === "room" && win.view === "room" && mine)
                         onClicked: {
@@ -389,7 +406,7 @@ ApplicationWindow {
                         anchors.bottom: parent.bottom
                         anchors.bottomMargin: 12
                         anchors.horizontalCenter: parent.horizontalCenter
-                        visible: peersModel.onlineCount === 0
+                        visible: peersModel.onlineCount === 0 && !win.sidebarCollapsed
                         width: parent.width - 48
                         horizontalAlignment: Text.AlignHCenter
                         wrapMode: Text.WordWrap
@@ -403,21 +420,58 @@ ApplicationWindow {
                 UpdateCard {
                     Layout.fillWidth: true
                     Layout.leftMargin: 12; Layout.rightMargin: 12; Layout.bottomMargin: 10
-                    visible: updates.showBanner
+                    visible: updates.showBanner && !win.sidebarCollapsed
                     onDetailsRequested: updatePopup.open()
                 }
 
                 // ---- Llamada en curso
                 VoiceBar {
                     Layout.fillWidth: true
-                    visible: voice.callState === "active" || voice.callState === "outgoing" || rooms.myRoomId !== ""
+                    visible: (voice.callState === "active" || voice.callState === "outgoing" || rooms.myRoomId !== "") && !win.sidebarCollapsed
                     onOpenChat: (peerId) => win.openPeer(peerId)
                     onOpenRoom: win.view = "room"
                 }
 
-                // ---- Conexión manual
-                Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.border }
+                // ---- Plegada: controles de voz, ajustes y desplegar
+                Rectangle { visible: win.sidebarCollapsed; Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.border }
                 ColumnLayout {
+                    visible: win.sidebarCollapsed
+                    Layout.alignment: Qt.AlignHCenter
+                    Layout.topMargin: 10; Layout.bottomMargin: 12
+                    spacing: 8
+                    readonly property bool inVoice: voice.callState === "active" || voice.callState === "outgoing" || rooms.myRoomId !== ""
+                    RoundIcon {
+                        visible: parent.inVoice
+                        Layout.alignment: Qt.AlignHCenter
+                        size: 36; glyph: voice.muted ? "mic-off" : "mic"
+                        danger: voice.muted
+                        tip: voice.muted ? "Activar micrófono" : "Silenciar micrófono"
+                        onClicked: voice.toggleMute()
+                    }
+                    RoundIcon {
+                        visible: parent.inVoice
+                        Layout.alignment: Qt.AlignHCenter
+                        size: 36; glyph: voice.deafened ? "headphone-off" : "headphones"
+                        danger: voice.deafened
+                        tip: voice.deafened ? "Dejar de estar ensordecido" : "Ensordecer"
+                        onClicked: voice.toggleDeafen()
+                    }
+                    RoundIcon {
+                        visible: parent.inVoice
+                        Layout.alignment: Qt.AlignHCenter
+                        size: 36; glyph: "phone-off"; danger: true
+                        tip: voice.callState !== "" ? "Colgar" : "Salir de la sala"
+                        onClicked: voice.callState !== "" ? voice.hangup() : rooms.leave()
+                    }
+                    Rectangle { visible: parent.inVoice; Layout.alignment: Qt.AlignHCenter; width: 28; height: 1; color: Theme.border }
+                    RoundIcon { Layout.alignment: Qt.AlignHCenter; size: 34; glyph: "settings"; tip: "Ajustes"; onClicked: voiceSettings.open() }
+                    RoundIcon { Layout.alignment: Qt.AlignHCenter; size: 34; glyph: "panel-left-open"; tip: "Desplegar la barra lateral (Ctrl+B)"; onClicked: win.toggleSidebar() }
+                }
+
+                // ---- Conexión manual
+                Rectangle { visible: !win.sidebarCollapsed; Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.border }
+                ColumnLayout {
+                    visible: !win.sidebarCollapsed
                     Layout.fillWidth: true
                     Layout.margins: 14
                     spacing: 8

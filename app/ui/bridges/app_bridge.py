@@ -8,9 +8,10 @@ from PySide6.QtCore import Property, QObject, QTimer, Signal, Slot
 
 from app import config
 from app.core.chat import ChatMessage
+from app.core import autostart
 from app.core.node import Node
 from app.core.peers import PeerState
-from app.ui.bridges.messages_model import MessagesModel
+from app.ui.bridges.messages_model import MessagesModel, last_seen_label
 from app.ui.bridges.peers_model import PeersModel, avatar_color, display_status
 
 TYPING_VISIBLE_MS = 4000
@@ -168,6 +169,13 @@ class AppBridge(QObject):
             return "—"
         return f"{p.address}:{p.port}" if p.port else p.address
 
+    @Property(str, notify=currentChanged)
+    def currentLastSeen(self) -> str:
+        p = self._cur()
+        if not self._current or (p and p.connected):
+            return ""
+        return last_seen_label(self._node.db.last_seen(self._current))
+
     @Property(int, notify=currentChanged)
     def currentLatency(self) -> int:
         p = self._cur()
@@ -178,6 +186,37 @@ class AppBridge(QObject):
         return self._typing
 
     # ------------------------------------------------------------ acciones
+    # Abrir al iniciar sesión (solo la app instalada). Activado por defecto la 1.ª vez.
+    autostartChanged = Signal()
+
+    def _init_autostart(self) -> None:
+        if autostart.supported() and self._node.db.get("autostart.initialized") != "1":
+            autostart.set_enabled(True)
+            self._node.db.set("autostart.initialized", "1")
+
+    @Property(bool, constant=True)
+    def autostartSupported(self) -> bool:
+        return autostart.supported()
+
+    @Property(bool, notify=autostartChanged)
+    def autostartEnabled(self) -> bool:
+        return autostart.supported() and autostart.is_enabled()
+
+    @Slot(bool)
+    def setAutostart(self, on: bool) -> None:
+        if autostart.supported():
+            autostart.set_enabled(on)
+            self.autostartChanged.emit()
+
+    # Preferencias de la interfaz (barra lateral plegada, etc.)
+    @Slot(str, str, result=str)
+    def uiSetting(self, key: str, default: str) -> str:
+        return self._node.db.get("ui." + key, default) or default
+
+    @Slot(str, str)
+    def setUiSetting(self, key: str, value: str) -> None:
+        self._node.db.set("ui." + key, value)
+
     @Slot(str)
     def setNickname(self, nick: str) -> None:
         async def go():

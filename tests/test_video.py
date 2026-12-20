@@ -336,3 +336,37 @@ async def test_video_survives_packet_loss(vab, monkeypatch):
     rem = next(iter(sess_b._remotes.values()))
     assert sess_a.resent > 0 and rem.reasm.recovered > 0
     assert b.video.streams() == [a.id]
+
+
+def test_static_screen_is_not_resent():
+    """Pantalla quieta: se codifica un frame, y después solo uno por segundo (keepalive)."""
+    from app.core.video import session as vs
+    sent = []
+    snd = vs._Sender(V.SCREEN, False, lambda frags: sent.append(frags), lambda img, m: None, lambda: True)
+    frame = pattern_frame(0, 1280, 720)
+    t = [1000.0]
+    real = vs.time.monotonic
+    vs.time.monotonic = lambda: t[0]
+    try:
+        for i in range(10):          # 10 frames idénticos en 1 s
+            snd(frame); t[0] += 0.1
+        assert len(sent) == 1 and snd.skipped == 9
+        t[0] += 1.0                   # pasado el keepalive, vuelve a enviar
+        snd(frame)
+        assert len(sent) == 2
+        snd(pattern_frame(5, 1280, 720))  # la pantalla cambia: se envía al momento
+        assert len(sent) == 3
+        snd.key_req.set()             # piden keyframe: aunque sea igual, se envía
+        snd(pattern_frame(5, 1280, 720))
+        assert len(sent) == 4
+    finally:
+        vs.time.monotonic = real
+
+
+async def test_screen_quality_profiles(vab):
+    a, b = vab
+    assert a.video.profile("screen") == V.SCREEN_QUALITIES["balanced"]
+    await a.video.set_screen_quality("sharp")
+    assert a.video.profile("screen").max_width == 1600 and a.video.profile("screen").fps == 5
+    await a.video.set_screen_quality("nope")
+    assert a.video.screen_quality == "sharp"

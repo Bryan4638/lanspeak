@@ -185,6 +185,15 @@ Popup {
                         Combo { model: video.screens; currentIndex: video.screenIndex; onActivated: (i) => video.setScreen(i) }
                     }
                 }
+                Label_ { text: "CALIDAD AL COMPARTIR PANTALLA" }
+                Combo {
+                    Layout.fillWidth: true
+                    model: ["Fluida · 960×540, 15 fps (movimiento, vídeos)",
+                            "Equilibrada · 1280×720, 10 fps",
+                            "Nítida · 1600×900, 5 fps (texto y código)"]
+                    currentIndex: video.screenQualityIndex
+                    onActivated: (i) => video.setScreenQuality(i)
+                }
 
                 Label_ { text: "MODO DE TRANSMISIÓN"; Layout.topMargin: 6 }
                 RowLayout {
@@ -256,6 +265,16 @@ Popup {
                     onToggled: (on) => sounds.setCategory("room", on)
                 }
                 Hint { text: "Para silenciar a un colega concreto: clic derecho sobre él › Silenciar llamadas y mensajes." }
+
+                Label_ { text: "INICIO"; Layout.topMargin: 6 }
+                Toggle {
+                    enabled: app.autostartSupported
+                    title: "Abrir LanSpeak al iniciar sesión"
+                    detail: app.autostartSupported ? "Arranca minimizado para recibir llamadas y mensajes desde el principio."
+                                                   : "Disponible en la versión instalada."
+                    checked: app.autostartEnabled
+                    onToggled: (on) => app.setAutostart(on)
+                }
 
                 Label_ { text: "ACTUALIZACIONES"; Layout.topMargin: 6 }
                 RowLayout {

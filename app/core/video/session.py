@@ -44,6 +44,7 @@ _HDR = struct.Struct(">4s8s8sI")
 SUB_INTERVAL = 1.0
 SUB_EXPIRY = 3.5
 STREAM_TIMEOUT = 2.5
+KEEPALIVE = 1.0  # con la pantalla quieta, un frame por segundo para que no caduque
 KEY_THROTTLE = 0.3
 NACK_TICK = 0.01        # cada cuánto se revisa si falta algo por pedir
 BURST = 24              # datagramas seguidos antes de ceder (no saturar el WiFi)
@@ -89,6 +90,9 @@ class _Sender:
         self.enc: VideoEncoder | None = None
         self.fid = 0
         self.frames = 0
+        self.skipped = 0
+        self._last_hash = b""
+        self._last_sent = 0.0
         self._last_preview = 0.0
         self.preview_fps = min(PREVIEW_FPS, profile.fps)
 
@@ -105,6 +109,12 @@ class _Sender:
         if not self.wanted():
             return  # nadie mirando: no gastar CPU codificando
         force = self.key_req.is_set()
+        # Pantalla quieta: no codificar ni enviar el mismo frame una y otra vez
+        digest = hashlib.blake2b(bytes(scaled.planes[0]), digest_size=16).digest()
+        if digest == self._last_hash and not force and now - self._last_sent < KEEPALIVE and self.enc:
+            self.skipped += 1
+            return
+        self._last_hash, self._last_sent = digest, now
         if not self.enc or (self.enc.width, self.enc.height) != (w, h):
             self.enc = VideoEncoder(w, h, self.profile)
             force = True

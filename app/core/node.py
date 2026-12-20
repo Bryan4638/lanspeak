@@ -49,6 +49,7 @@ class Node:
         self.peers = PeerManager(self.identity, nick, port=settings.tcp_port)
         self.peers.status = self.status
         self.discovery: Discovery | None = None
+        self._online: set[str] = set()
         self.peers.on_update(self._remember)
         self.chat = ChatService(self.peers, self.db)
         self.voice = CallManager(self.peers)
@@ -69,6 +70,7 @@ class Node:
 
         self.video = VideoService(self.peers, self.voice, self.rooms)
         self.video.camera_device = int(self.db.get("video.camera", "0") or 0)
+        self.video.screen_quality = self.db.get("video.screen_quality", "balanced") or "balanced"
 
         self.files = FileService(self.peers, self.db, settings.download_dir)
         self.files.add_chat_message = lambda peer, fid, name, out: self.chat.add_file_message(peer, fid, name, out)
@@ -163,5 +165,10 @@ class Node:
         self.hotkeys.set_enabled(on)
 
     def _remember(self, p: PeerState) -> None:
+        online = self._online
         if p.connected:
+            online.add(p.peer_id)
             self.db.remember_peer(p.peer_id, p.name, p.address, p.port)
+        elif p.peer_id in online:  # acaba de desconectarse: «últ. vez» exacta
+            online.discard(p.peer_id)
+            self.db.touch_peer(p.peer_id)

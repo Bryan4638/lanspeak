@@ -198,6 +198,15 @@ class Database:
         cur = self.conn.execute(f"SELECT {', '.join(self.FILE_COLS)} FROM files")
         return [dict(zip(self.FILE_COLS, r)) for r in cur.fetchall()]
 
+    def touch_peer(self, peer_id: str, ts: float | None = None) -> None:
+        """Hora de la última vez que se le vio conectado (al desconectarse)."""
+        self.conn.execute("UPDATE known_peers SET last_seen=? WHERE peer_id=?", (ts or time.time(), peer_id))
+        self.conn.commit()
+
+    def last_seen(self, peer_id: str) -> float | None:
+        row = self.conn.execute("SELECT last_seen FROM known_peers WHERE peer_id=?", (peer_id,)).fetchone()
+        return row[0] if row else None
+
     def known_peers(self) -> list[tuple[str, str, str, int]]:
         return self.conn.execute(
             "SELECT peer_id, name, address, port FROM known_peers ORDER BY last_seen DESC"

@@ -107,6 +107,10 @@ class FilesBridge(QObject):
         self._run(self._f.cancel(fid))
 
     @Slot(str)
+    def pause(self, fid: str) -> None:
+        self._run(self._f.pause(fid))
+
+    @Slot(str)
     def resume(self, fid: str) -> None:
         self._f.resume(fid)
 

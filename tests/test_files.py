@@ -230,3 +230,64 @@ def test_chunk_cipher_binds_index_and_detects_tampering():
     bad[-1] ^= 1
     with pytest.raises(CryptoError):
         open_chunk(key, 7, bytes(bad))
+
+
+async def test_pause_keeps_part_and_resumes(ab, tmp_path, monkeypatch):
+    """Pausar conserva lo descargado; Reanudar sigue desde ahí y no avisa al emisor."""
+    from app.core import files as fmod
+    a, b = ab
+    src = make_file(tmp_path, "grande.iso", 12 * CHUNK + 5)
+    real = fmod.protocol.read_raw
+
+    async def slow(reader):  # descarga lenta para poder pausarla a mitad
+        await asyncio.sleep(0.03)
+        return await real(reader)
+    monkeypatch.setattr(fmod.protocol, "read_raw", slow)
+
+    t = await a.files.send_file(b.id, str(src))
+    await wait_for(lambda: t.fid in b.files.transfers)
+    rt = b.files.get(t.fid)
+    b.files.accept(t.fid)
+    await wait_for(lambda: rt.done >= 2 * CHUNK, timeout=10)
+    await b.files.pause(t.fid)
+    assert rt.status == "paused" and 0 < rt.done < rt.size
+    assert Path(rt.path + ".part").stat().st_size == rt.done
+    await asyncio.sleep(0.3)
+    assert t.status != "cancelled"  # el emisor no se entera de una cancelación
+
+    monkeypatch.setattr(fmod.protocol, "read_raw", real)
+    b.files.resume(t.fid)
+    await wait_for(lambda: rt.status == "completed", timeout=10)
+    assert sha(rt.path) == sha(src)
+
+
+async def test_discard_paused_removes_part(ab, tmp_path):
+    a, b = ab
+    src = make_file(tmp_path, "x.bin", 3 * CHUNK)
+    t = await a.files.send_file(b.id, str(src))
+    await wait_for(lambda: t.fid in b.files.transfers)
+    rt = b.files.get(t.fid)
+    b.dl.mkdir(parents=True, exist_ok=True)
+    rt.path = str(b.dl / rt.name)
+    Path(rt.path + ".part").write_bytes(src.read_bytes()[:CHUNK])
+    rt.status = "paused"
+    await b.files.cancel(t.fid)
+    assert rt.status == "cancelled" and not Path(rt.path + ".part").exists()
+    await wait_for(lambda: t.status == "cancelled")
+
+
+def test_abandoned_pause_is_cleaned(tmp_path):
+    part = tmp_path / "n.part"
+    part.write_bytes(b"x" * 10)
+    old = __import__("time").time() - 8 * 24 * 3600
+    os.utime(part, (old, old))
+    db = Database(tmp_path / "x.db")
+    base = {"peer_id": "p", "room_id": None, "outgoing": 0, "name": "n", "size": 100, "done": 10, "token": b"t",
+            "key": b"k" * 32, "port": 1, "sha256": None, "ts": 0.0, "error": None, "status": "paused"}
+    db.save_file({**base, "fid": "viejo", "path": str(tmp_path / "n")})
+    fresh = tmp_path / "m.part"
+    fresh.write_bytes(b"y")
+    db.save_file({**base, "fid": "nuevo", "path": str(tmp_path / "m")})
+    svc = FileService(PeerManager(Identity.generate(), "x"), db, tmp_path)
+    assert svc.get("viejo").status == "cancelled" and not part.exists()
+    assert svc.get("nuevo").status == "paused" and fresh.exists()

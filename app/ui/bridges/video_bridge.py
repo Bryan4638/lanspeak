@@ -208,6 +208,21 @@ class VideoBridge(QObject):
     def screenIndex(self) -> int:
         return max(0, self._v.screen_monitor - 1)
 
+    QUALITIES = ["fluid", "balanced", "sharp"]
+
+    @Property(int, notify=devicesChanged)
+    def screenQualityIndex(self) -> int:
+        q = self._v.screen_quality
+        return self.QUALITIES.index(q) if q in self.QUALITIES else 1
+
+    @Slot(int)
+    def setScreenQuality(self, i: int) -> None:
+        if 0 <= i < len(self.QUALITIES):
+            q = self.QUALITIES[i]
+            self._node.db.set("video.screen_quality", q)
+            self._run(self._v.set_screen_quality(q))
+            self.devicesChanged.emit()
+
     # --------------------------------------------------------------- acciones
     @Slot()
     def toggleCamera(self) -> None:

@@ -22,6 +22,26 @@ def day_label(ts: float) -> str:
     return f"{d.day} {MONTHS[d.month - 1]} {d.year}" if d.year != date.today().year else f"{d.day} {MONTHS[d.month - 1]}"
 
 
+def last_seen_label(ts: float | None, now: float | None = None) -> str:
+    """«últ. vez hace 5 min», «últ. vez ayer a las 18:20», «últ. vez el 3 dic»."""
+    if not ts:
+        return ""
+    now = now or datetime.now().timestamp()
+    secs = max(0, now - ts)
+    if secs < 60:
+        return "últ. vez hace un momento"
+    if secs < 3600:
+        return f"últ. vez hace {int(secs // 60)} min"
+    when = datetime.fromtimestamp(ts)
+    day = (datetime.fromtimestamp(now).date() - when.date()).days
+    hhmm = when.strftime("%H:%M")
+    if day == 0:
+        return f"últ. vez hoy a las {hhmm}"
+    if day == 1:
+        return f"últ. vez ayer a las {hhmm}"
+    return f"últ. vez el {when.day} {MONTHS[when.month - 1]}" + (f" {when.year}" if when.year != datetime.fromtimestamp(now).year else "")
+
+
 class MessagesModel(QAbstractListModel):
     MidRole = Qt.UserRole + 1
     TextRole = Qt.UserRole + 2

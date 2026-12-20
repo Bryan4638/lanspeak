@@ -101,6 +101,9 @@ class UI:
             ctx.setContextProperty(name, obj)
         self.engine.load(QUrl.fromLocalFile(str(QML_DIR / "Main.qml")))
         self.window = self.engine.rootObjects()[0] if self.engine.rootObjects() else None
+        self.app._init_autostart()
+        if node.settings.background and self.window:  # abierta al iniciar sesión
+            self.window.showMinimized()
 
     def close(self) -> None:
         """Destruye la interfaz antes que los puentes (evita avisos de 'null' al salir)."""

@@ -38,7 +38,9 @@ ColumnLayout {
     }
     function statusText() {
         switch (status) {
-        case "offered": return outgoing ? "Esperando a que lo acepte…" : "Te quiere enviar este archivo"
+        case "offered": return outgoing ? (done > 0 ? "En pausa · " + Math.round(done * 100) + " % — puede reanudarlo" : "Esperando a que lo acepte…")
+                                        : "Te quiere enviar este archivo"
+        case "paused": return "En pausa · " + Math.round(done * 100) + " % descargado"
         case "shared": return downloads > 0 ? "Compartido · " + downloads + (downloads === 1 ? " descarga" : " descargas") : "Compartido con la sala"
         case "transferring": return Math.round(done * 100) + " %" + (speed ? " · " + speed : "")
         case "completed": return outgoing ? "Enviado" : "Descargado"
@@ -95,7 +97,7 @@ ColumnLayout {
 
     // Barra de progreso
     Rectangle {
-        visible: card.status === "transferring" || (card.status === "interrupted" && card.done > 0)
+        visible: card.status === "transferring" || ((card.status === "interrupted" || card.status === "paused") && card.done > 0)
         Layout.fillWidth: true
         Layout.preferredHeight: 4
         radius: 2
@@ -135,7 +137,10 @@ ColumnLayout {
         Act { visible: !card.outgoing && card.status === "offered"; text: "Descargar"; main_: true; onClicked: files.accept(card.fid) }
         Act { visible: !card.outgoing && card.status === "offered" && !card.inRoom; text: "Rechazar"; onClicked: files.decline(card.fid) }
         Act { visible: !card.outgoing && (card.status === "interrupted" || card.status === "failed"); text: "Reintentar"; main_: true; onClicked: files.resume(card.fid) }
-        Act { visible: card.status === "transferring" || (card.outgoing && (card.status === "offered" || card.status === "shared")); text: card.outgoing && card.status === "shared" ? "Dejar de compartir" : "Cancelar"; onClicked: files.cancel(card.fid) }
+        Act { visible: !card.outgoing && card.status === "paused"; text: "Reanudar"; main_: true; onClicked: files.resume(card.fid) }
+        Act { visible: !card.outgoing && card.status === "transferring"; text: "Pausar"; onClicked: files.pause(card.fid) }
+        Act { visible: !card.outgoing && (card.status === "paused" || card.status === "interrupted"); text: "Descartar"; onClicked: files.cancel(card.fid) }
+        Act { visible: card.outgoing && (card.status === "transferring" || card.status === "offered" || card.status === "shared"); text: card.status === "shared" ? "Dejar de compartir" : "Cancelar"; onClicked: files.cancel(card.fid) }
         Act { visible: card.url !== "" && card.status !== "cancelled"; text: "Abrir"; onClicked: files.open(card.fid) }
         Act { visible: card.url !== "" && card.status !== "cancelled"; text: "Mostrar en carpeta"; onClicked: files.showInFolder(card.fid) }
     }

@@ -55,7 +55,8 @@ Item {
                 Text {
                     visible: app.peerTyping || !app.currentConnected
                     text: app.peerTyping ? "escribiendo…"
-                          : app.currentStatus === "offline" ? "Desconectado — los mensajes se enviarán al volver"
+                          : app.currentStatus === "offline"
+                            ? (app.currentLastSeen !== "" ? "Desconectado · " + app.currentLastSeen : "Desconectado") + " — los mensajes se enviarán al volver"
                           : "Conectando…"
                     color: app.peerTyping ? Theme.accent : Theme.textMuted
                     font.pixelSize: 12

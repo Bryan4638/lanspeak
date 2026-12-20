@@ -12,7 +12,9 @@
 Estados:
   saliente: offered → transferring → completed | declined | cancelled | failed
             (en salas: "shared", se sirve a cada miembro que lo pida)
-  entrante: offered → transferring → completed | interrupted | declined | cancelled | failed
+  entrante: offered → transferring → completed | interrupted | paused | declined | cancelled | failed
+            (paused: el usuario la detuvo; el .part se conserva y se puede reanudar.
+             Los .part en pausa sin tocar en PAUSED_TTL (7 días) se borran al arrancar.)
 """
 
 from __future__ import annotations
@@ -62,6 +64,7 @@ def open_chunk(key: bytes, index: int, frame: bytes) -> bytes:
     return sodium.crypto_aead_xchacha20poly1305_ietf_decrypt(frame[24:], struct.pack(">Q", index), frame[:24], key)
 PROGRESS_INTERVAL = 0.2
 AUTO_ACCEPT_IMAGES = 10 * 1024 * 1024  # imágenes pequeñas se aceptan solas (vista previa)
+PAUSED_TTL = 7 * 24 * 3600  # s: los .part en pausa se borran pasada una semana
 IMAGE_EXT = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"}
 
 FILE_OFFER = "file_offer"
@@ -161,6 +164,10 @@ class FileService:
         for row in self.db.files():
             row["outgoing"] = bool(row["outgoing"])
             t = Transfer(**row)
+            if t.status == "paused" and self._part_age(t) > PAUSED_TTL:
+                self._remove_part(t)  # pausa abandonada
+                t.status, t.done = "cancelled", 0
+                self._save(t)
             if not t.outgoing and t.status == "transferring":
                 t.status = "interrupted"  # la app se cerró a mitad
             if t.outgoing and t.status == "transferring":
@@ -223,6 +230,25 @@ class FileService:
         self._emit(t)
         return t
 
+    async def pause(self, fid: str) -> None:
+        """Detiene una descarga conservando lo bajado (se reanuda con `resume`)."""
+        t = self.transfers.get(fid)
+        if not t or t.outgoing or t.status not in ("transferring", "interrupted"):
+            return
+        task = self._tasks.pop(fid, None)
+        if task:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        part = self._part(t) if t.path else None
+        t.done = part.stat().st_size if part and part.exists() else 0
+        self._set(t, "paused")
+
+    def _part_age(self, t: Transfer) -> float:
+        try:
+            return time.time() - self._part(t).stat().st_mtime if t.path else 0.0
+        except OSError:
+            return 0.0
+
     async def cancel(self, fid: str) -> None:
         t = self.transfers.get(fid)
         if not t or t.status in ("completed", "cancelled", "declined"):
@@ -264,7 +290,7 @@ class FileService:
 
     def accept(self, fid: str) -> None:
         t = self.transfers.get(fid)
-        if not t or t.outgoing or t.status not in ("offered", "interrupted", "failed"):
+        if not t or t.outgoing or t.status not in ("offered", "interrupted", "paused", "failed"):
             return
         if not t.path:
             self.download_dir.mkdir(parents=True, exist_ok=True)

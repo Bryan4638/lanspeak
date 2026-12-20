@@ -10,7 +10,7 @@ from PySide6.QtCore import QAbstractListModel, QByteArray, QModelIndex, Property
 from app.core.node import Node
 from app.core.rooms import LOBBY_ID, Room, RoomError, RoomMessage
 from app.ui.bridges.files_bridge import FILE_ROLES, file_role
-from app.ui.bridges.messages_model import day_label
+from app.ui.bridges.messages_model import day_label, last_seen_label
 from app.ui.bridges.peers_model import PeersModel, avatar_color
 from app.ui.bridges.tree_model import Row, TreeModel
 
@@ -245,7 +245,8 @@ class RoomsBridge(QObject):
             for p in offline:
                 rows.append(Row(key=f"u:{p.peer_id}", kind="user", peerId=p.peer_id, name=p.name,
                                 color=avatar_color(p.peer_id), status="offline", connected=False,
-                                unread=self._peers.unread(p.peer_id)))
+                                unread=self._peers.unread(p.peer_id),
+                                subtitle=last_seen_label(self._node.db.last_seen(p.peer_id))))
         self.tree.set_rows(rows)
 
     # ------------------------------------------------------ propiedades

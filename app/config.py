@@ -44,6 +44,7 @@ class Settings:
     tcp_port: int  # 0 = puerto libre aleatorio
     nickname: str | None
     debug: bool
+    background: bool = False  # arrancó con el sistema: empezar minimizada
 
     @property
     def db_path(self) -> Path:
@@ -68,9 +69,11 @@ def parse_args(argv: list[str] | None = None) -> Settings:
     p.add_argument("--port", type=int, default=0, help="puerto TCP (0 = automático)")
     p.add_argument("--nick", default=None, help="nombre visible (sobrescribe el guardado)")
     p.add_argument("--debug", action="store_true", help="logs detallados")
+    p.add_argument("--background", action="store_true", help="empezar minimizada (al iniciar sesión)")
     p.add_argument("--version", action="version", version=f"{APP_NAME} {APP_VERSION}")
     a = p.parse_args(argv)
 
     data_dir = _base_data_dir() / a.profile
     data_dir.mkdir(parents=True, exist_ok=True)
-    return Settings(profile=a.profile, data_dir=data_dir, tcp_port=a.port, nickname=a.nick, debug=a.debug)
+    return Settings(profile=a.profile, data_dir=data_dir, tcp_port=a.port, nickname=a.nick, debug=a.debug,
+                    background=a.background)
