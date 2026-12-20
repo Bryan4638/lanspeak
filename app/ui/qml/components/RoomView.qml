@@ -8,6 +8,11 @@ Item {
     id: view
     signal editRequested(string roomId)
 
+    // Reparto vídeo/chat: "stack" (apilado), "side" (lado a lado) o "video" (solo vídeo); se recuerda
+    property string videoLayout: app.uiSetting("roomVideoLayout", "stack")
+    function setVideoLayout(k) { videoLayout = k; app.setUiSetting("roomVideoLayout", k) }
+    property bool videoPopped: false
+
     ColumnLayout {
         anchors.fill: parent
         spacing: 0
@@ -168,77 +173,162 @@ Item {
             Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Theme.border }
         }
 
-        // ------------------------------------------------------------- video
-        Rectangle {
-            id: videoArea
-            readonly property var roomTiles: video.context === "room" ? video.tiles : []
-            visible: roomTiles.length > 0
-            Layout.fillWidth: true
-            Layout.preferredHeight: visible ? Math.max(220, view.height * (grid.focused !== "" ? 0.62 : 0.48)) : 0
-            Behavior on Layout.preferredHeight { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
-            color: "#0B0C10"
-            VideoGrid {
-                id: grid
-                anchors.fill: parent
-                anchors.margins: 12
-                tiles: videoArea.roomTiles
-            }
-            Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Theme.border }
-        }
-
-        // --------------------------------------------------------------- chat
-        ListView {
-            id: list
+        // ------------------------------------------- vídeo + chat (reparto ajustable)
+        SplitView {
+            id: split
             Layout.fillWidth: true
             Layout.fillHeight: true
-            clip: true
-            model: roomMessagesModel
-            boundsBehavior: Flickable.StopAtBounds
-            ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
-            header: Item { height: 8 }
-            footer: Item { height: 12 }
-            property string flashMid: ""
-            function jumpTo(mid) {
-                const i = roomMessagesModel.indexOfMid(mid)
-                if (i < 0) return
-                positionViewAtIndex(i, ListView.Center)
-                flashMid = ""; flashMid = mid
-            }
-            delegate: RoomBubble {
-                id: bub
-                width: list.width
-                onReplyRequested: input.startReply(mid, outgoing ? "Tú" : senderName, (isFile ? "📎 " : "") + text)
-                onReacted: (e) => rooms.react(mid, e)
-                onReactPickerRequested: (anchor) => reactPopup.openFor(mid, anchor)
-                onQuoteClicked: (m) => list.jumpTo(m)
-                onMenuRequested: {
-                    msgMenu.mid = mid; msgMenu.text = text; msgMenu.isFile = isFile
-                    msgMenu.author = outgoing ? "Tú" : senderName; msgMenu.anchor = bub
-                    msgMenu.popup()
+            orientation: view.videoLayout === "side" ? Qt.Horizontal : Qt.Vertical
+            handle: Rectangle {
+                implicitWidth: 6; implicitHeight: 6
+                color: SplitHandle.pressed ? Theme.accent : SplitHandle.hovered ? Theme.border : "transparent"
+                Rectangle {  // asa visible
+                    anchors.centerIn: parent
+                    width: split.orientation === Qt.Vertical ? 36 : 2
+                    height: split.orientation === Qt.Vertical ? 2 : 36
+                    radius: 1; color: Theme.textFaint; opacity: 0.6
                 }
             }
-            onCountChanged: Qt.callLater(positionViewAtEnd)
-            Connections {
-                target: roomMessagesModel
-                function onModelReset() { Qt.callLater(list.positionViewAtEnd) }
+
+            // ---- vídeo
+            Rectangle {
+                id: videoArea
+                readonly property var roomTiles: video.context === "room" ? video.tiles : []
+                visible: roomTiles.length > 0 && !view.videoPopped
+                color: "#0B0C10"
+                SplitView.minimumHeight: 160
+                SplitView.minimumWidth: 260
+                SplitView.preferredHeight: Math.max(220, view.height * (grid.focused !== "" ? 0.62 : 0.48))
+                SplitView.preferredWidth: split.width * 0.62
+                SplitView.fillHeight: view.videoLayout === "video"
+                SplitView.fillWidth: view.videoLayout === "video"
+                VideoGrid {
+                    id: grid
+                    anchors.fill: parent
+                    anchors.margins: 12
+                    tiles: videoArea.roomTiles
+                }
+                // Reparto del espacio y ventana aparte
+                Row {
+                    anchors.top: parent.top; anchors.right: parent.right; anchors.margins: 10
+                    spacing: 6
+                    Rectangle {
+                        width: layoutRow.implicitWidth + 6; height: 32; radius: 16
+                        color: "#CC1A1C24"; border.color: Theme.border
+                        Row {
+                            id: layoutRow
+                            anchors.centerIn: parent
+                            spacing: 2
+                            Repeater {
+                                model: [{ key: "stack", glyph: "rows-2", tip: "Vídeo arriba y chat abajo" },
+                                        { key: "side", glyph: "columns-2", tip: "Vídeo y chat lado a lado" },
+                                        { key: "video", glyph: "maximize-2", tip: "Solo el vídeo (oculta el chat)" }]
+                                delegate: Rectangle {
+                                    required property var modelData
+                                    width: 28; height: 28; radius: 14
+                                    color: view.videoLayout === modelData.key ? Theme.accentSoft : lMa.containsMouse ? Theme.surfaceHover : "transparent"
+                                    Icon { anchors.centerIn: parent; name: modelData.glyph; size: 15
+                                           color: view.videoLayout === modelData.key ? Theme.accent : Theme.textMuted }
+                                    MouseArea { id: lMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
+                                                onClicked: view.setVideoLayout(modelData.key) }
+                                    ToolTip.visible: lMa.containsMouse
+                                    ToolTip.text: modelData.tip
+                                }
+                            }
+                        }
+                    }
+                    RoundIcon {
+                        size: 32; glyph: "picture-in-picture-2"
+                        tip: "Abrir el vídeo en una ventana aparte"
+                        onClicked: view.videoPopped = true
+                    }
+                }
             }
-            Text {
-                anchors.centerIn: parent
-                visible: list.count === 0
-                text: "Chat de «" + rooms.myRoomName + "». Solo lo ven quienes están en la sala."
-                color: Theme.textFaint; font.pixelSize: 12
+
+            // ---- chat
+            ColumnLayout {
+                id: chatCol
+                visible: view.videoLayout !== "video" || !videoArea.visible
+                spacing: 0
+                SplitView.minimumHeight: 140
+                SplitView.minimumWidth: 280
+                SplitView.fillHeight: view.videoLayout !== "video" || !videoArea.visible
+                SplitView.fillWidth: view.videoLayout !== "video" || !videoArea.visible
+
+                // --------------------------------------------------------------- chat
+                ListView {
+                    id: list
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    clip: true
+                    model: roomMessagesModel
+                    boundsBehavior: Flickable.StopAtBounds
+                    ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+                    header: Item { height: 8 }
+                    footer: Item { height: 12 }
+                    property string flashMid: ""
+                    function jumpTo(mid) {
+                        const i = roomMessagesModel.indexOfMid(mid)
+                        if (i < 0) return
+                        positionViewAtIndex(i, ListView.Center)
+                        flashMid = ""; flashMid = mid
+                    }
+                    delegate: RoomBubble {
+                        id: bub
+                        width: list.width
+                        onReplyRequested: input.startReply(mid, outgoing ? "Tú" : senderName, (isFile ? "📎 " : "") + text)
+                        onReacted: (e) => rooms.react(mid, e)
+                        onReactPickerRequested: (anchor) => reactPopup.openFor(mid, anchor)
+                        onQuoteClicked: (m) => list.jumpTo(m)
+                        onMenuRequested: {
+                            msgMenu.mid = mid; msgMenu.text = text; msgMenu.isFile = isFile
+                            msgMenu.author = outgoing ? "Tú" : senderName; msgMenu.anchor = bub
+                            msgMenu.popup()
+                        }
+                    }
+                    onCountChanged: Qt.callLater(positionViewAtEnd)
+                    Connections {
+                        target: roomMessagesModel
+                        function onModelReset() { Qt.callLater(list.positionViewAtEnd) }
+                    }
+                    Text {
+                        anchors.centerIn: parent
+                        visible: list.count === 0
+                        text: "Chat de «" + rooms.myRoomName + "». Solo lo ven quienes están en la sala."
+                        color: Theme.textFaint; font.pixelSize: 12
+                    }
+                }
+
+                MessageInput {
+                    id: input
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: implicitHeight
+                    placeholder: "Mensaje para la sala…"
+                    attachTip: "Compartir archivo con la sala (o arrástralo aquí)"
+                    onSubmitted: (text, replyMid) => rooms.sendMessage(text, replyMid)
+                    onAttachRequested: roomPicker.open()
+                    onFilesPasted: (urls) => { for (const u of urls) files.shareInRoom(u) }
+                }
             }
         }
 
-        MessageInput {
-            id: input
+        // Aviso: el vídeo está en otra ventana
+        Rectangle {
+            visible: view.videoPopped && videoArea.roomTiles.length > 0
             Layout.fillWidth: true
-            Layout.preferredHeight: implicitHeight
-            placeholder: "Mensaje para la sala…"
-            attachTip: "Compartir archivo con la sala (o arrástralo aquí)"
-            onSubmitted: (text, replyMid) => rooms.sendMessage(text, replyMid)
-            onAttachRequested: roomPicker.open()
-            onFilesPasted: (urls) => { for (const u of urls) files.shareInRoom(u) }
+            Layout.preferredHeight: 38
+            color: Theme.surfaceAlt
+            Row {
+                anchors.centerIn: parent
+                spacing: 10
+                Icon { name: "picture-in-picture-2"; size: 15; color: Theme.textMuted; anchors.verticalCenter: parent.verticalCenter }
+                Text { text: "El vídeo está en una ventana aparte"; color: Theme.textMuted; font.pixelSize: 12; anchors.verticalCenter: parent.verticalCenter }
+                Text {
+                    text: "Traerlo aquí"; color: Theme.accent; font.pixelSize: 12; font.weight: Font.DemiBold
+                    anchors.verticalCenter: parent.verticalCenter
+                    MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: view.videoPopped = false }
+                }
+            }
         }
     }
 
@@ -284,5 +374,16 @@ Item {
                  onTriggered: if (msgMenu.anchor) reactPopup.openFor(msgMenu.mid, msgMenu.anchor) }
         MItem { text: "Copiar texto"; glyph: "copy"; visible: !msgMenu.isFile; height: visible ? implicitHeight : 0
                  onTriggered: app.copyText(msgMenu.text) }
+    }
+
+    VideoWindow {
+        visible: view.videoPopped && video.context === "room"
+        tiles: video.context === "room" ? video.tiles : []
+        title_: rooms.myRoomName
+        onClosedByUser: view.videoPopped = false
+    }
+    Connections {  // al salir de la sala, recoger la ventana
+        target: rooms
+        function onRoomChanged() { if (rooms.myRoomId === "") view.videoPopped = false }
     }
 }

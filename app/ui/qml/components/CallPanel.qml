@@ -12,6 +12,7 @@ Rectangle {
     readonly property var mainTile: remoteTile || myTile
     readonly property bool hasVideo: callTiles.length > 0
     onHasVideoChanged: if (!hasVideo) expanded = false
+    property bool popped: false   // vídeo en una ventana aparte
     implicitHeight: col.implicitHeight + 40
     color: Theme.surface
     gradient: Gradient {
@@ -77,7 +78,7 @@ Rectangle {
         // Video: el del colega en grande y el mío en miniatura
         Item {
             id: stage
-            visible: panel.hasVideo
+            visible: panel.hasVideo && !panel.popped
             Layout.fillWidth: true
             Layout.fillHeight: panel.expanded
             Layout.preferredHeight: panel.expanded ? -1 : Math.min(340, width * 9 / 16, (panel.parent ? panel.parent.height : 700) * 0.42)
@@ -157,6 +158,12 @@ Rectangle {
             }
             RoundIcon {
                 visible: panel.hasVideo
+                glyph: "picture-in-picture-2"; lit: panel.popped
+                tip: panel.popped ? "Traer el vídeo a esta ventana" : "Abrir el vídeo en una ventana aparte"
+                onClicked: { panel.popped = !panel.popped; if (panel.popped) panel.expanded = false }
+            }
+            RoundIcon {
+                visible: panel.hasVideo && !panel.popped
                 glyph: panel.expanded ? "minimize-2" : "maximize-2"
                 tip: panel.expanded ? "Reducir video" : "Ampliar video"
                 onClicked: panel.expanded = !panel.expanded
@@ -200,4 +207,11 @@ Rectangle {
         }
     }
     Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Theme.border }
+
+    VideoWindow {
+        visible: panel.popped && panel.visible && voice.callState === "active"
+        tiles: panel.callTiles
+        title_: "Llamada con " + voice.callPeerName
+        onClosedByUser: panel.popped = false
+    }
 }
