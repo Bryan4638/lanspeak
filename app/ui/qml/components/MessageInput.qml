@@ -10,17 +10,60 @@ FocusScope {
     property string attachTip: "Adjuntar archivo (o arrástralo aquí)"
     property alias text: area.text
     readonly property bool inputFocused: area.activeFocus
-    signal submitted(string text)
+    // Respondiendo a un mensaje (cita sobre la barra)
+    property string replyMid: ""
+    property string replyAuthor: ""
+    property string replyText: ""
+    function startReply(mid, author, text) {
+        replyMid = mid; replyAuthor = author; replyText = text
+        area.forceActiveFocus()
+    }
+    function clearReply() { replyMid = ""; replyAuthor = ""; replyText = "" }
+    signal submitted(string text, string replyMid)
     signal attachRequested()
     signal filesPasted(var urls)      // Ctrl/Cmd+V con archivos o una captura, tras confirmar
     signal typing()
 
-    implicitHeight: Math.min(160, area.implicitHeight + 32)
+    implicitHeight: Math.min(160, area.implicitHeight + 32) + (replyBar.visible ? replyBar.height + 4 : 0)
+
+    // Cita del mensaje al que respondo
+    Rectangle {
+        id: replyBar
+        visible: mi.replyMid !== ""
+        x: 24; y: 4
+        width: parent.width - 48
+        height: 44
+        radius: 10
+        color: Theme.surfaceAlt
+        border.color: Theme.border
+        Rectangle { x: 0; width: 3; height: parent.height; radius: 1.5; color: Theme.accent }
+        Icon { id: rIcon; x: 12; anchors.verticalCenter: parent.verticalCenter; name: "reply"; size: 15; color: Theme.accent }
+        Column {
+            anchors.left: rIcon.right; anchors.leftMargin: 10
+            anchors.right: rClose.left; anchors.rightMargin: 8
+            anchors.verticalCenter: parent.verticalCenter
+            spacing: 1
+            Text { text: "Respondiendo a " + mi.replyAuthor; color: Theme.accent; font.pixelSize: 11; font.weight: Font.DemiBold }
+            Text { width: parent.width; text: mi.replyText; color: Theme.textMuted; font.pixelSize: 12; elide: Text.ElideRight }
+        }
+        RoundButton {
+            id: rClose
+            anchors.right: parent.right; anchors.rightMargin: 6
+            anchors.verticalCenter: parent.verticalCenter
+            width: 26; height: 26
+            focusPolicy: Qt.NoFocus
+            onClicked: mi.clearReply()
+            background: Rectangle { radius: 13; color: rClose.hovered ? Theme.surfaceHover : "transparent" }
+            contentItem: Item { Icon { anchors.centerIn: parent; name: "x"; size: 14; color: Theme.textMuted } }
+            ToolTip.visible: hovered
+            ToolTip.text: "Cancelar respuesta (Esc)"
+        }
+    }
 
     Rectangle {
         anchors.fill: parent
         anchors.margins: 12
-        anchors.topMargin: 4
+        anchors.topMargin: replyBar.visible ? replyBar.height + 8 : 4
         radius: 22
         color: Theme.surface
         border.color: area.activeFocus ? Theme.accent : Theme.border
@@ -70,9 +113,11 @@ FocusScope {
 
                 function submit() {
                     if (text.trim().length === 0) return
-                    mi.submitted(text)
+                    mi.submitted(text, mi.replyMid)
                     text = ""
+                    mi.clearReply()
                 }
+                Keys.onEscapePressed: (event) => { if (mi.replyMid !== "") mi.clearReply(); else event.accepted = false }
                 // Enter envía; Shift+Enter hace salto de línea
                 Keys.onReturnPressed: (event) => {
                     if (event.modifiers & Qt.ShiftModifier) event.accepted = false

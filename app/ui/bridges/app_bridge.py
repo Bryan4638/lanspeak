@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 
 from PySide6.QtCore import Property, QObject, QTimer, Signal, Slot
+from PySide6.QtGui import QGuiApplication
 
 from app import config
 from app.core.chat import ChatMessage
@@ -46,6 +47,7 @@ class AppBridge(QObject):
         node.peers.on_remove(self._peer_removed)
         node.chat.on_message.append(self._chat_message)
         node.chat.on_status.append(self._chat_status)
+        node.chat.on_reaction.append(lambda peer, mid: self._msgs.refresh_reactions(mid))
         node.chat.on_typing.append(self._chat_typing)
 
         # Colegas con historial: visibles en la lista aunque estén desconectados.
@@ -313,10 +315,19 @@ class AppBridge(QObject):
         self._peers.set_unread(peer_id, 0)
         self._run(self._node.chat.mark_read(peer_id))
 
-    @Slot(str)
-    def sendMessage(self, text: str) -> None:
+    @Slot(str, str)
+    def sendMessage(self, text: str, reply_to: str = "") -> None:
         if self._current and text.strip():
-            self._run(self._node.chat.send_text(self._current, text))
+            self._run(self._node.chat.send_text(self._current, text, reply_to or None))
+
+    @Slot(str)
+    def copyText(self, text: str) -> None:
+        QGuiApplication.clipboard().setText(text)
+
+    @Slot(str, str)
+    def react(self, mid: str, emoji: str) -> None:
+        if self._current:
+            self._run(self._node.chat.react(self._current, mid, emoji))
 
     @Slot()
     def userTyping(self) -> None:

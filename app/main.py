@@ -99,7 +99,9 @@ class UI:
     def __init__(self, node: Node) -> None:
         qmlRegisterType(VideoView, "LanSpeak", 1, 0, "VideoView")
         self.model = PeersModel()
-        self.messages = MessagesModel(file_lookup=node.files.get)
+        self.messages = MessagesModel(
+            file_lookup=node.files.get, me=node.identity.peer_id, reactions_lookup=node.db.reactions,
+            name_lookup=lambda pid: node.peers.peers[pid].name if pid in node.peers.peers else "?")
         self.app = AppBridge(node, self.model, self.messages)
         self.voice = VoiceBridge(node, self.model)
         self.rooms = RoomsBridge(node, self.model)

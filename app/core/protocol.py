@@ -30,10 +30,11 @@ STATUS = "status"  # {t, status}
 BYE = "bye"
 
 # Chat (fase 2)
-CHAT = "chat"  # {t, mid, ts, text}
+CHAT = "chat"  # {t, mid, ts, text, reply?: {mid, by, text}}
 CHAT_ACK = "chat_ack"  # {t, mid}           entregado
 CHAT_READ = "chat_read"  # {t, mids: [..]}  leído
 TYPING = "typing"  # {t}
+REACT = "react"  # {t, mid, emoji, on}  reacción a un mensaje del chat privado
 
 # Salas (fase 4): ver app/core/rooms.py
 

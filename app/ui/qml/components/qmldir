@@ -31,3 +31,7 @@ CallWindow 1.0 CallWindow.qml
 MessageInput 1.0 MessageInput.qml
 ToolTipStyle 1.0 ToolTipStyle.qml
 EmojiPicker 1.0 EmojiPicker.qml
+ReplyQuote 1.0 ReplyQuote.qml
+ReactionChips 1.0 ReactionChips.qml
+MessageActions 1.0 MessageActions.qml
+ReactionPopup 1.0 ReactionPopup.qml

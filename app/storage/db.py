@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 import time
 from pathlib import Path
@@ -42,6 +43,13 @@ CREATE TABLE IF NOT EXISTS room_messages (
     ts          REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_room_messages ON room_messages(room_id, ts);
+CREATE TABLE IF NOT EXISTS reactions (
+    mid     TEXT NOT NULL,           -- mensaje (privado o de sala)
+    peer_id TEXT NOT NULL,           -- quién reaccionó (yo incluido)
+    emoji   TEXT NOT NULL,
+    ts      REAL NOT NULL,
+    PRIMARY KEY (mid, peer_id, emoji)
+);
 CREATE TABLE IF NOT EXISTS files (
     fid       TEXT PRIMARY KEY,
     peer_id   TEXT NOT NULL,     -- el otro extremo (en salas: quien lo envía, o "" si soy yo)
@@ -76,6 +84,10 @@ class Database:
             cols = {r[1] for r in self.conn.execute(f"PRAGMA table_info({table})")}
             if "fid" not in cols:
                 self.conn.execute(f"ALTER TABLE {table} ADD COLUMN fid TEXT")
+        for table in ("messages", "room_messages"):  # respuesta: JSON {mid, by, text}
+            cols = {r[1] for r in self.conn.execute(f"PRAGMA table_info({table})")}
+            if "reply" not in cols:
+                self.conn.execute(f"ALTER TABLE {table} ADD COLUMN reply TEXT")
         cols = {r[1] for r in self.conn.execute("PRAGMA table_info(messages)")}
         if "kind" not in cols:  # "" = texto/archivo · "poke" = toque
             self.conn.execute("ALTER TABLE messages ADD COLUMN kind TEXT NOT NULL DEFAULT ''")
@@ -109,12 +121,12 @@ class Database:
 
     # mensajes
     def add_message(self, mid: str, peer_id: str, outgoing: bool, text: str, ts: float, status: str,
-                    fid: str | None = None, kind: str = "") -> bool:
+                    fid: str | None = None, kind: str = "", reply: dict | None = None) -> bool:
         """Devuelve False si el mensaje ya existía (reenvío duplicado)."""
         cur = self.conn.execute(
-            "INSERT OR IGNORE INTO messages(mid, peer_id, outgoing, text, ts, status, fid, kind) "
-            "VALUES(?, ?, ?, ?, ?, ?, ?, ?)",
-            (mid, peer_id, int(outgoing), text, ts, status, fid, kind),
+            "INSERT OR IGNORE INTO messages(mid, peer_id, outgoing, text, ts, status, fid, kind, reply) "
+            "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (mid, peer_id, int(outgoing), text, ts, status, fid, kind, json.dumps(reply) if reply else None),
         )
         self.conn.commit()
         return cur.rowcount == 1
@@ -131,7 +143,7 @@ class Database:
 
     def messages(self, peer_id: str, limit: int = 200) -> list[tuple]:
         rows = self.conn.execute(
-            "SELECT mid, peer_id, outgoing, text, ts, status, fid, kind FROM messages WHERE peer_id=? "
+            "SELECT mid, peer_id, outgoing, text, ts, status, fid, kind, reply FROM messages WHERE peer_id=? "
             "ORDER BY ts DESC, rowid DESC LIMIT ?",
             (peer_id, limit),
         ).fetchall()
@@ -139,10 +151,15 @@ class Database:
 
     def pending_messages(self, peer_id: str) -> list[tuple]:
         return self.conn.execute(
-            "SELECT mid, peer_id, outgoing, text, ts, status, fid, kind FROM messages "
+            "SELECT mid, peer_id, outgoing, text, ts, status, fid, kind, reply FROM messages "
             "WHERE peer_id=? AND outgoing=1 AND status='pending' AND fid IS NULL AND kind='' ORDER BY ts",
             (peer_id,),
         ).fetchall()
+
+    def message(self, mid: str) -> tuple | None:
+        return self.conn.execute(
+            "SELECT mid, peer_id, outgoing, text, ts, status, fid, kind, reply FROM messages WHERE mid=?", (mid,)
+        ).fetchone()
 
     def unread_incoming(self, peer_id: str) -> list[str]:
         return [r[0] for r in self.conn.execute(
@@ -170,18 +187,39 @@ class Database:
         return self.conn.execute("SELECT raw, sig FROM room_ops").fetchall()
 
     def add_room_message(self, mid: str, room_id: str, sender_id: str, sender_name: str,
-                         text: str, ts: float, fid: str | None = None) -> bool:
+                         text: str, ts: float, fid: str | None = None, reply: dict | None = None) -> bool:
         cur = self.conn.execute(
-            "INSERT OR IGNORE INTO room_messages(mid, room_id, sender_id, sender_name, text, ts, fid) "
-            "VALUES(?, ?, ?, ?, ?, ?, ?)", (mid, room_id, sender_id, sender_name, text, ts, fid))
+            "INSERT OR IGNORE INTO room_messages(mid, room_id, sender_id, sender_name, text, ts, fid, reply) "
+            "VALUES(?, ?, ?, ?, ?, ?, ?, ?)",
+            (mid, room_id, sender_id, sender_name, text, ts, fid, json.dumps(reply) if reply else None))
         self.conn.commit()
         return cur.rowcount == 1
 
     def room_messages(self, room_id: str, limit: int = 200) -> list[tuple]:
         rows = self.conn.execute(
-            "SELECT mid, room_id, sender_id, sender_name, text, ts, fid FROM room_messages WHERE room_id=? "
+            "SELECT mid, room_id, sender_id, sender_name, text, ts, fid, reply FROM room_messages WHERE room_id=? "
             "ORDER BY ts DESC, rowid DESC LIMIT ?", (room_id, limit)).fetchall()
         return rows[::-1]
+
+    def room_message(self, mid: str) -> tuple | None:
+        return self.conn.execute(
+            "SELECT mid, room_id, sender_id, sender_name, text, ts, fid, reply FROM room_messages WHERE mid=?", (mid,)
+        ).fetchone()
+
+    # reacciones
+    def set_reaction(self, mid: str, peer_id: str, emoji: str, on: bool, ts: float | None = None) -> bool:
+        """Pone o quita una reacción. Devuelve True si cambió algo."""
+        if on:
+            cur = self.conn.execute("INSERT OR IGNORE INTO reactions(mid, peer_id, emoji, ts) VALUES(?, ?, ?, ?)",
+                                    (mid, peer_id, emoji, ts or time.time()))
+        else:
+            cur = self.conn.execute("DELETE FROM reactions WHERE mid=? AND peer_id=? AND emoji=?", (mid, peer_id, emoji))
+        self.conn.commit()
+        return cur.rowcount == 1
+
+    def reactions(self, mid: str) -> list[tuple[str, str]]:
+        """[(emoji, peer_id)] en orden de llegada."""
+        return self.conn.execute("SELECT emoji, peer_id FROM reactions WHERE mid=? ORDER BY ts", (mid,)).fetchall()
 
     # archivos
     FILE_COLS = ("fid", "peer_id", "room_id", "outgoing", "name", "size", "path", "status", "done",

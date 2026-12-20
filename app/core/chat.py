@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import time
 import uuid
@@ -24,6 +25,37 @@ log = logging.getLogger(__name__)
 
 MAX_TEXT = 4000
 TYPING_THROTTLE = 2.5  # segundos entre avisos de "escribiendo"
+REPLY_EXCERPT = 140   # caracteres del mensaje citado que viajan con la respuesta
+MAX_EMOJI = 16        # longitud máxima (caracteres) de una reacción
+
+
+# ---- Respuestas y reacciones (compartido con el chat de salas)
+def make_reply(mid: str, by: str, text: str, fid: str | None = None) -> dict:
+    """Cita de un mensaje: id, autor (peer_id) y un extracto del texto."""
+    excerpt = " ".join(text.split())
+    if len(excerpt) > REPLY_EXCERPT:
+        excerpt = excerpt[: REPLY_EXCERPT - 1] + "…"
+    return {"mid": mid, "by": by, "text": excerpt, "file": bool(fid)}
+
+
+def parse_reply(obj) -> dict | None:
+    """Valida una cita recibida por la red o leída de la base de datos."""
+    if isinstance(obj, str):
+        try:
+            obj = json.loads(obj)
+        except ValueError:
+            return None
+    if not isinstance(obj, dict):
+        return None
+    mid, by, text = obj.get("mid"), obj.get("by"), obj.get("text")
+    if not (isinstance(mid, str) and 0 < len(mid) <= 64 and isinstance(by, str) and len(by) <= 128
+            and isinstance(text, str)):
+        return None
+    return {"mid": mid, "by": by, "text": text[: REPLY_EXCERPT + 1], "file": bool(obj.get("file"))}
+
+
+def valid_emoji(e) -> bool:
+    return isinstance(e, str) and 0 < len(e) <= MAX_EMOJI and not any(c.isspace() for c in e) and not e.isascii()
 
 
 @dataclass
@@ -36,12 +68,14 @@ class ChatMessage:
     status: str
     fid: str | None = None  # mensaje que representa un archivo
     kind: str = ""          # "" normal · "poke" = enviado con un toque
+    reply: dict | None = None  # cita del mensaje al que responde
 
     @classmethod
     def from_row(cls, row: tuple) -> ChatMessage:
         mid, peer_id, outgoing, text, ts, status, *rest = row
         return cls(mid, peer_id, bool(outgoing), text, ts, status,
-                   rest[0] if rest else None, (rest[1] if len(rest) > 1 else "") or "")
+                   rest[0] if rest else None, (rest[1] if len(rest) > 1 else "") or "",
+                   parse_reply(rest[2]) if len(rest) > 2 and rest[2] else None)
 
 
 class ChatService:
@@ -54,11 +88,13 @@ class ChatService:
         self.on_message: list[Callable[[ChatMessage], None]] = []
         self.on_status: list[Callable[[str, str, str], None]] = []  # (peer_id, mid, status)
         self.on_typing: list[Callable[[str], None]] = []
+        self.on_reaction: list[Callable[[str, str], None]] = []  # (peer_id, mid)
 
         peers.on_message(protocol.CHAT, self._rx_chat)
         peers.on_message(protocol.CHAT_ACK, self._rx_ack)
         peers.on_message(protocol.CHAT_READ, self._rx_read)
         peers.on_message(protocol.TYPING, self._rx_typing)
+        peers.on_message(protocol.REACT, self._rx_react)
         peers.on_update(self._peer_updated)
 
     # ------------------------------------------------------------------ API
@@ -68,13 +104,22 @@ class ChatService:
     def unread_counts(self) -> dict[str, int]:
         return self.db.unread_counts()
 
-    async def send_text(self, peer_id: str, text: str) -> ChatMessage | None:
+    def _reply_for(self, peer_id: str, mid: str | None) -> dict | None:
+        row = self.db.message(mid) if mid else None
+        if not row or row[1] != peer_id:
+            return None
+        quoted = ChatMessage.from_row(row)
+        by = self.peers.identity.peer_id if quoted.outgoing else peer_id
+        return make_reply(quoted.mid, by, quoted.text, quoted.fid)
+
+    async def send_text(self, peer_id: str, text: str, reply_to: str | None = None) -> ChatMessage | None:
         text = text.strip()
         if not text:
             return None
         text = text[:MAX_TEXT]
-        msg = ChatMessage(uuid.uuid4().hex, peer_id, True, text, time.time(), "pending")
-        self.db.add_message(msg.mid, peer_id, True, text, msg.ts, "pending")
+        reply = self._reply_for(peer_id, reply_to)
+        msg = ChatMessage(uuid.uuid4().hex, peer_id, True, text, time.time(), "pending", reply=reply)
+        self.db.add_message(msg.mid, peer_id, True, text, msg.ts, "pending", reply=reply)
         self._emit_message(msg)
         await self._deliver(msg)
         return msg
@@ -89,6 +134,18 @@ class ChatService:
         await self.peers.send(peer_id, {"t": protocol.CHAT_READ, "mids": mids})
         return len(mids)
 
+    async def react(self, peer_id: str, mid: str, emoji: str) -> bool:
+        """Pone o quita (si ya estaba) mi reacción a un mensaje. Devuelve si quedó puesta."""
+        row = self.db.message(mid)
+        if not row or row[1] != peer_id or not valid_emoji(emoji):
+            return False
+        me = self.peers.identity.peer_id
+        on = (emoji, me) not in self.db.reactions(mid)
+        self.db.set_reaction(mid, me, emoji, on)
+        self._emit_reaction(peer_id, mid)
+        await self.peers.send(peer_id, {"t": protocol.REACT, "mid": mid, "emoji": emoji, "on": on})
+        return on
+
     async def notify_typing(self, peer_id: str) -> None:
         now = time.monotonic()
         if now - self._last_typing_sent.get(peer_id, 0) < TYPING_THROTTLE:
@@ -98,9 +155,10 @@ class ChatService:
 
     # -------------------------------------------------------------- envío
     async def _deliver(self, msg: ChatMessage) -> None:
-        ok = await self.peers.send(msg.peer_id, {
-            "t": protocol.CHAT, "mid": msg.mid, "ts": msg.ts, "text": msg.text,
-        })
+        wire = {"t": protocol.CHAT, "mid": msg.mid, "ts": msg.ts, "text": msg.text}
+        if msg.reply:
+            wire["reply"] = msg.reply
+        ok = await self.peers.send(msg.peer_id, wire)
         if ok and self.db.set_message_status(msg.mid, "sent"):
             msg.status = "sent"
             self._emit_status(msg.peer_id, msg.mid, "sent")
@@ -123,10 +181,11 @@ class ChatService:
         if not isinstance(mid, str) or not isinstance(text, str) or len(mid) > 64:
             return
         text = text[:MAX_TEXT]
+        reply = parse_reply(m.get("reply"))
         # Se ordena por hora local de recepción: los relojes de cada PC pueden diferir.
         now = time.time()
-        if self.db.add_message(mid, peer_id, False, text, now, "received"):
-            self._emit_message(ChatMessage(mid, peer_id, False, text, now, "received"))
+        if self.db.add_message(mid, peer_id, False, text, now, "received", reply=reply):
+            self._emit_message(ChatMessage(mid, peer_id, False, text, now, "received", reply=reply))
         # Confirmar siempre (aunque sea duplicado: el ack anterior pudo perderse)
         await self.peers.send(peer_id, {"t": protocol.CHAT_ACK, "mid": mid})
 
@@ -142,6 +201,20 @@ class ChatService:
         for mid in mids[:1000]:
             if isinstance(mid, str) and self.db.set_message_status(mid, "read", peer_id):
                 self._emit_status(peer_id, mid, "read")
+
+    def _rx_react(self, peer_id: str, m: dict) -> None:
+        mid, emoji = m.get("mid"), m.get("emoji")
+        if not isinstance(mid, str) or not valid_emoji(emoji):
+            return
+        row = self.db.message(mid)
+        if not row or row[1] != peer_id:  # solo mensajes de nuestra conversación
+            return
+        if self.db.set_reaction(mid, peer_id, emoji, bool(m.get("on"))):
+            self._emit_reaction(peer_id, mid)
+
+    def _emit_reaction(self, peer_id: str, mid: str) -> None:
+        for cb in self.on_reaction:
+            cb(peer_id, mid)
 
     def _rx_typing(self, peer_id: str, m: dict) -> None:
         for cb in self.on_typing:

@@ -107,7 +107,26 @@ Item {
             header: Item { height: 8 }
             footer: Item { height: 12 }
 
-            delegate: MessageBubble { width: list.width }
+            property string flashMid: ""
+            function jumpTo(mid) {
+                const i = messagesModel.indexOfMid(mid)
+                if (i < 0) return
+                positionViewAtIndex(i, ListView.Center)
+                flashMid = ""; flashMid = mid
+            }
+            delegate: MessageBubble {
+                id: bub
+                width: list.width
+                onReplyRequested: input.startReply(mid, outgoing ? "Tú" : app.currentName, (isFile ? "📎 " : "") + text)
+                onReacted: (e) => app.react(mid, e)
+                onReactPickerRequested: (anchor) => reactPopup.openFor(mid, anchor)
+                onQuoteClicked: (m) => list.jumpTo(m)
+                onMenuRequested: {
+                    msgMenu.mid = mid; msgMenu.text = text; msgMenu.isFile = isFile
+                    msgMenu.author = outgoing ? "Tú" : app.currentName; msgMenu.anchor = bub
+                    msgMenu.popup()
+                }
+            }
 
             // Mantener pegado al final cuando llegan mensajes
             onCountChanged: Qt.callLater(positionViewAtEnd)
@@ -148,7 +167,7 @@ Item {
             Layout.preferredHeight: implicitHeight
             attachEnabled: app.currentConnected
             attachTip: app.currentConnected ? "Enviar archivo (o arrástralo aquí)" : "El colega no está conectado"
-            onSubmitted: (text) => app.sendMessage(text)
+            onSubmitted: (text, replyMid) => app.sendMessage(text, replyMid)
             onAttachRequested: filePicker.open()
             onFilesPasted: (urls) => { for (const u of urls) files.sendToPeer(app.currentId, u) }
             onTyping: app.userTyping()
@@ -235,5 +254,36 @@ Item {
                 font.pixelSize: 11
             }
         }
+    }
+
+    // Reacción rápida y menú contextual de los mensajes (compartidos por todas las burbujas)
+    ReactionPopup {
+        id: reactPopup
+        onPicked: (mid, e) => app.react(mid, e)
+    }
+    Menu {
+        id: msgMenu
+        property string mid: ""
+        property string text: ""
+        property string author: ""
+        property bool isFile: false
+        property Item anchor: null
+        background: Rectangle { implicitWidth: 190; color: Theme.surfaceAlt; radius: Theme.radius; border.color: Theme.border }
+        component MItem: MenuItem {
+            id: mItem
+            property string glyph: ""
+            contentItem: Row {
+                spacing: 10; leftPadding: 2
+                Icon { name: mItem.glyph; size: 14; color: Theme.textMuted; anchors.verticalCenter: parent.verticalCenter }
+                Text { text: mItem.text; color: Theme.text; font.pixelSize: 13 }
+            }
+            background: Rectangle { color: mItem.highlighted ? Theme.surfaceHover : "transparent"; radius: 6 }
+        }
+        MItem { text: "Responder"; glyph: "reply"
+                 onTriggered: input.startReply(msgMenu.mid, msgMenu.author, (msgMenu.isFile ? "📎 " : "") + msgMenu.text) }
+        MItem { text: "Reaccionar…"; glyph: "smile-plus"
+                 onTriggered: if (msgMenu.anchor) reactPopup.openFor(msgMenu.mid, msgMenu.anchor) }
+        MItem { text: "Copiar texto"; glyph: "copy"; visible: !msgMenu.isFile; height: visible ? implicitHeight : 0
+                 onTriggered: app.copyText(msgMenu.text) }
     }
 }

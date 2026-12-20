@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import date, datetime
 
-from PySide6.QtCore import QAbstractListModel, QByteArray, QModelIndex, Qt
+from PySide6.QtCore import QAbstractListModel, QByteArray, QModelIndex, Qt, Slot
 
 from app.core.chat import ChatMessage
 from app.ui.bridges.files_bridge import FILE_ROLES, file_role
@@ -42,6 +42,28 @@ def last_seen_label(ts: float | None, now: float | None = None) -> str:
     return f"últ. vez el {when.day} {MONTHS[when.month - 1]}" + (f" {when.year}" if when.year != datetime.fromtimestamp(now).year else "")
 
 
+def group_reactions(rows: list[tuple[str, str]], me: str, name) -> list[dict]:
+    """[(emoji, peer_id)] → chips: [{emoji, count, mine, names}] en orden de primera aparición."""
+    out: dict[str, dict] = {}
+    for emoji, pid in rows:
+        chip = out.setdefault(emoji, {"emoji": emoji, "count": 0, "mine": False, "names": []})
+        chip["count"] += 1
+        chip["mine"] = chip["mine"] or pid == me
+        chip["names"].append("Tú" if pid == me else name(pid))
+    for chip in out.values():
+        chip["names"] = ", ".join(chip["names"])
+    return list(out.values())
+
+
+def reply_view(reply: dict | None, me: str, name) -> dict:
+    """Cita lista para QML: autor legible («Tú» si soy yo)."""
+    if not reply:
+        return {}
+    by = reply.get("by", "")
+    return {"mid": reply["mid"], "author": "Tú" if by == me else name(by),
+            "text": reply.get("text", ""), "file": bool(reply.get("file"))}
+
+
 class MessagesModel(QAbstractListModel):
     MidRole = Qt.UserRole + 1
     TextRole = Qt.UserRole + 2
@@ -51,14 +73,20 @@ class MessagesModel(QAbstractListModel):
     DayRole = Qt.UserRole + 6  # etiqueta de día si es el primer mensaje de ese día, si no ""
     GroupedRole = Qt.UserRole + 7  # mismo autor que el anterior y < 2 min => burbuja pegada
     KindRole = Qt.UserRole + 8     # "" normal · "poke" toque
+    ReplyRole = Qt.UserRole + 9    # cita {mid, author, text, file} o {}
+    ReactionsRole = Qt.UserRole + 10  # [{emoji, count, mine, names}]
 
     FILE_BASE = Qt.UserRole + 50
 
-    def __init__(self, parent=None, file_lookup=lambda fid: None) -> None:
+    def __init__(self, parent=None, file_lookup=lambda fid: None, me: str = "",
+                 reactions_lookup=lambda mid: [], name_lookup=lambda pid: pid[:6]) -> None:
         super().__init__(parent)
         self._items: list[ChatMessage] = []
         self.peer_id: str | None = None
         self._file_lookup = file_lookup
+        self._me = me
+        self._reactions = reactions_lookup
+        self._name = name_lookup
 
     def roleNames(self):
         files = {self.FILE_BASE + i: QByteArray(n.encode()) for i, n in enumerate(FILE_ROLES)}
@@ -71,6 +99,8 @@ class MessagesModel(QAbstractListModel):
             self.DayRole: QByteArray(b"day"),
             self.GroupedRole: QByteArray(b"grouped"),
             self.KindRole: QByteArray(b"kind"),
+            self.ReplyRole: QByteArray(b"reply"),
+            self.ReactionsRole: QByteArray(b"reactions"),
         }
 
     def rowCount(self, parent=QModelIndex()) -> int:
@@ -99,6 +129,10 @@ class MessagesModel(QAbstractListModel):
             return label if prev is None or day_label(prev.ts) != label else ""
         if role == self.KindRole:
             return m.kind
+        if role == self.ReplyRole:
+            return reply_view(m.reply, self._me, self._name)
+        if role == self.ReactionsRole:
+            return group_reactions(self._reactions(m.mid), self._me, self._name)
         if role == self.GroupedRole:
             return bool(prev and prev.outgoing == m.outgoing and m.ts - prev.ts < 120
                         and day_label(prev.ts) == day_label(m.ts) and not m.kind and not prev.kind)
@@ -124,6 +158,16 @@ class MessagesModel(QAbstractListModel):
                 idx = self.index(i)
                 self.dataChanged.emit(idx, idx)
                 return
+
+    @Slot(str, result=int)
+    def indexOfMid(self, mid: str) -> int:
+        return next((i for i in range(len(self._items) - 1, -1, -1) if self._items[i].mid == mid), -1)
+
+    def refresh_reactions(self, mid: str) -> None:
+        i = self.indexOfMid(mid)
+        if i >= 0:
+            idx = self.index(i)
+            self.dataChanged.emit(idx, idx, [self.ReactionsRole])
 
     def update_status(self, mid: str, status: str) -> None:
         for i in range(len(self._items) - 1, -1, -1):

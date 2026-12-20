@@ -39,6 +39,7 @@ from nacl.exceptions import CryptoError
 from nacl.secret import SecretBox
 
 from app.core import protocol
+from app.core.chat import make_reply, parse_reply, valid_emoji
 from app.core.identity import Identity, verify
 from app.core.peers import PeerManager, PeerState
 from app.storage.db import Database
@@ -56,7 +57,8 @@ ROLE_RANK = {"none": 0, "member": 0, "admin": 1, "owner": 2}
 # Mensajes
 ROOM_OPS = "room_ops"  # {ops: [{raw, sig}]}
 PRESENCE = "presence"  # {room, udp, muted, deafened}
-ROOM_MSG = "room_msg"  # {room, mid, ct}
+ROOM_MSG = "room_msg"  # {room, mid, ct}   ct = cifrado con la clave de sala {text, name, reply?}
+ROOM_REACT = "room_react"  # {room, ct}   ct = cifrado {mid, emoji, on}
 ROOM_KICK = "room_kick"  # {room}
 
 
@@ -295,6 +297,13 @@ class RoomMessage:
     text: str
     ts: float
     fid: str | None = None
+    reply: dict | None = None
+
+    @classmethod
+    def from_row(cls, row: tuple) -> RoomMessage:
+        mid, room_id, sender_id, sender_name, text, ts, fid, *rest = row
+        return cls(mid, room_id, sender_id, sender_name, text, ts, fid,
+                   parse_reply(rest[0]) if rest and rest[0] else None)
 
 
 class RoomError(Exception):
@@ -328,10 +337,11 @@ class RoomsService:
 
         self.on_changed: list[Callable[[], None]] = []  # árbol o presencia
         self.on_message: list[Callable[[RoomMessage], None]] = []
+        self.on_reaction: list[Callable[[str], None]] = []  # (mid)
         self.on_left: list[Callable[[str, str], None]] = []  # (room_id, motivo)
 
         for t, h in [(ROOM_OPS, self._rx_ops), (PRESENCE, self._rx_presence),
-                     (ROOM_MSG, self._rx_msg), (ROOM_KICK, self._rx_kick)]:
+                     (ROOM_MSG, self._rx_msg), (ROOM_KICK, self._rx_kick), (ROOM_REACT, self._rx_react)]:
             peers.on_message(t, h)
         peers.on_update(self._peer_updated)
         peers.on_remove(self._peer_removed)
@@ -596,13 +606,22 @@ class RoomsService:
         await self.peers.broadcast(self._presence_msg())
 
     # --------------------------------------------------------------- chat
-    async def send_message(self, text: str) -> RoomMessage | None:
+    async def send_message(self, text: str, reply_to: str | None = None) -> RoomMessage | None:
         text = text.strip()[:4000]
         if not text or not self.my_room or not self.my_key:
             return None
-        msg = RoomMessage(uuid.uuid4().hex, self.my_room, self.identity.peer_id, self.peers.name, text, time.time())
-        ct = bytes(SecretBox(self.my_key).encrypt(protocol.pack({"text": text, "name": msg.sender_name})))
-        self.db.add_room_message(msg.mid, msg.room_id, msg.sender_id, msg.sender_name, text, msg.ts)
+        reply = None
+        row = self.db.room_message(reply_to) if reply_to else None
+        if row and row[1] == self.my_room:
+            q = RoomMessage.from_row(row)
+            reply = make_reply(q.mid, q.sender_id, q.text, q.fid)
+        msg = RoomMessage(uuid.uuid4().hex, self.my_room, self.identity.peer_id, self.peers.name, text, time.time(),
+                          reply=reply)
+        body = {"text": text, "name": msg.sender_name}
+        if reply:
+            body["reply"] = reply
+        ct = bytes(SecretBox(self.my_key).encrypt(protocol.pack(body)))
+        self.db.add_room_message(msg.mid, msg.room_id, msg.sender_id, msg.sender_name, text, msg.ts, reply=reply)
         self._emit_message(msg)
         payload = {"t": ROOM_MSG, "room": self.my_room, "mid": msg.mid, "ct": ct}
         for pid in self.members(self.my_room):
@@ -616,7 +635,23 @@ class RoomsService:
             self._emit_message(msg)
 
     def history(self, room_id: str, limit: int = 200) -> list[RoomMessage]:
-        return [RoomMessage(*row) for row in self.db.room_messages(room_id, limit)]
+        return [RoomMessage.from_row(row) for row in self.db.room_messages(room_id, limit)]
+
+    async def react(self, mid: str, emoji: str) -> bool:
+        """Pone o quita mi reacción a un mensaje de mi sala. Devuelve si quedó puesta."""
+        row = self.db.room_message(mid)
+        if not row or row[1] != self.my_room or not self.my_key or not valid_emoji(emoji):
+            return False
+        me = self.identity.peer_id
+        on = (emoji, me) not in self.db.reactions(mid)
+        self.db.set_reaction(mid, me, emoji, on)
+        self._emit_reaction(mid)
+        ct = bytes(SecretBox(self.my_key).encrypt(protocol.pack({"mid": mid, "emoji": emoji, "on": on})))
+        payload = {"t": ROOM_REACT, "room": self.my_room, "ct": ct}
+        for pid in self.members(self.my_room):
+            if pid != me:
+                await self.peers.send(pid, payload)
+        return on
 
     # ============================================================ red
     def _peer_updated(self, p: PeerState) -> None:
@@ -676,9 +711,29 @@ class RoomsService:
             return
         text = str(body.get("text", ""))[:4000]
         name = str(body.get("name", "?"))[:40]
-        msg = RoomMessage(mid[:64], room, peer_id, name, text, time.time())
-        if text and self.db.add_room_message(msg.mid, room, peer_id, name, text, msg.ts):
+        reply = parse_reply(body.get("reply"))
+        msg = RoomMessage(mid[:64], room, peer_id, name, text, time.time(), reply=reply)
+        if text and self.db.add_room_message(msg.mid, room, peer_id, name, text, msg.ts, reply=reply):
             self._emit_message(msg)
+
+    def _rx_react(self, peer_id: str, m: dict) -> None:
+        room, ct = m.get("room"), m.get("ct")
+        if room != self.my_room or not self.my_key or not isinstance(ct, bytes) or self.peer_room(peer_id) != room:
+            return
+        try:
+            body = protocol.unpack_any(SecretBox(self.my_key).decrypt(ct))
+        except (CryptoError, protocol.ProtocolError):
+            return
+        mid, emoji = body.get("mid"), body.get("emoji")
+        row = self.db.room_message(mid) if isinstance(mid, str) else None
+        if not row or row[1] != room or not valid_emoji(emoji):
+            return
+        if self.db.set_reaction(mid, peer_id, emoji, bool(body.get("on"))):
+            self._emit_reaction(mid)
+
+    def _emit_reaction(self, mid: str) -> None:
+        for cb in self.on_reaction:
+            cb(mid)
 
     async def _rx_kick(self, peer_id: str, m: dict) -> None:
         room = m.get("room")

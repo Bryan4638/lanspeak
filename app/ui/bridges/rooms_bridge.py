@@ -10,7 +10,7 @@ from PySide6.QtCore import QAbstractListModel, QByteArray, QModelIndex, Property
 from app.core.node import Node
 from app.core.rooms import LOBBY_ID, Room, RoomError, RoomMessage
 from app.ui.bridges.files_bridge import FILE_ROLES, file_role
-from app.ui.bridges.messages_model import day_label, last_seen_label
+from app.ui.bridges.messages_model import day_label, group_reactions, last_seen_label, reply_view
 from app.ui.bridges.peers_model import PeersModel, avatar_color
 from app.ui.bridges.tree_model import Row, TreeModel
 
@@ -24,12 +24,16 @@ LEFT_REASONS = {
 class RoomMessagesModel(QAbstractListModel):
     """Chat de la sala: como el privado pero con autor y color por persona."""
 
-    ROLES = ["mid", "text", "outgoing", "time", "senderName", "senderColor", "day", "grouped"] + FILE_ROLES
+    ROLES = ["mid", "text", "outgoing", "time", "senderName", "senderColor", "day", "grouped",
+             "reply", "reactions"] + FILE_ROLES
 
-    def __init__(self, me: str, parent=None, file_lookup=lambda fid: None) -> None:
+    def __init__(self, me: str, parent=None, file_lookup=lambda fid: None,
+                 reactions_lookup=lambda mid: [], name_lookup=lambda pid: pid[:6]) -> None:
         super().__init__(parent)
         self._me = me
         self._file_lookup = file_lookup
+        self._reactions = reactions_lookup
+        self._name = name_lookup
         self._items: list[RoomMessage] = []
         self.room_id: str | None = None
 
@@ -64,8 +68,27 @@ class RoomMessagesModel(QAbstractListModel):
             return label if prev is None or day_label(prev.ts) != label else ""
         if name == "grouped":
             return bool(prev and prev.sender_id == m.sender_id and m.ts - prev.ts < 120
-                        and day_label(prev.ts) == day_label(m.ts))
+                        and day_label(prev.ts) == day_label(m.ts) and not m.reply)
+        if name == "reply":
+            return reply_view(m.reply, self._me, self._room_name)
+        if name == "reactions":
+            return group_reactions(self._reactions(m.mid), self._me, self._room_name)
         return None
+
+    def _room_name(self, pid: str) -> str:
+        # Nombre con el que firmó en la sala (si no, el del colega conectado)
+        m = next((x for x in reversed(self._items) if x.sender_id == pid), None)
+        return m.sender_name if m else self._name(pid)
+
+    @Slot(str, result=int)
+    def indexOfMid(self, mid: str) -> int:
+        return next((i for i in range(len(self._items) - 1, -1, -1) if self._items[i].mid == mid), -1)
+
+    def refresh_reactions(self, mid: str) -> None:
+        i = self.indexOfMid(mid)
+        if i >= 0:
+            idx = self.index(i)
+            self.dataChanged.emit(idx, idx, [Qt.UserRole + 1 + self.ROLES.index("reactions")])
 
     def load(self, room_id: str | None, items: list[RoomMessage]) -> None:
         self.beginResetModel()
@@ -102,7 +125,9 @@ class RoomsBridge(QObject):
         self._r = node.rooms
         self._peers = peers_model
         self.tree = TreeModel(self)
-        self.messages = RoomMessagesModel(node.identity.peer_id, self, file_lookup=node.files.get)
+        self.messages = RoomMessagesModel(node.identity.peer_id, self, file_lookup=node.files.get,
+                                          reactions_lookup=node.db.reactions,
+                                          name_lookup=lambda pid: node.peers.peers[pid].name if pid in node.peers.peers else "?")
         self._tasks: set[asyncio.Task] = set()
         self._busy = False
         self._speaking: set[str] = set()
@@ -114,6 +139,7 @@ class RoomsBridge(QObject):
 
         self._r.on_changed.append(self._changed)
         self._r.on_message.append(self._message)
+        self._r.on_reaction.append(self.messages.refresh_reactions)
         self._r.on_left.append(self._left)
         node.room_voice.on_speaking.append(self._speaking_changed)
         node.room_voice.on_mode.append(lambda sn: self.roomChanged.emit())
@@ -395,7 +421,11 @@ class RoomsBridge(QObject):
     def kick(self, peer_id: str) -> None:
         self._run(self._r.kick(peer_id))
 
-    @Slot(str)
-    def sendMessage(self, text: str) -> None:
+    @Slot(str, str)
+    def sendMessage(self, text: str, reply_to: str = "") -> None:
         if text.strip():
-            self._run(self._r.send_message(text))
+            self._run(self._r.send_message(text, reply_to or None))
+
+    @Slot(str, str)
+    def react(self, mid: str, emoji: str) -> None:
+        self._run(self._r.react(mid, emoji))
