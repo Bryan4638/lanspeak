@@ -28,6 +28,12 @@ QtObject {
     function statusColor(s) {
         return s === "online" ? online : s === "away" ? away : s === "busy" ? busy : offline
     }
+    // Latencia (ms): a partir de aquí se avisa en ámbar y en rojo
+    readonly property int latencyWarn: 120
+    readonly property int latencyBad: 250
+    function latencyLevel(ms) { return ms < 0 ? 0 : ms >= latencyBad ? 2 : ms >= latencyWarn ? 1 : 0 }
+    function latencyColor(ms) { const l = latencyLevel(ms); return l === 2 ? busy : l === 1 ? away : textMuted }
+
     function statusLabel(s) {
         return s === "online" ? "Disponible" : s === "away" ? "Ausente" : s === "busy" ? "Ocupado" : "Desconectado"
     }

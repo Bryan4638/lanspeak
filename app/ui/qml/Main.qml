@@ -144,6 +144,7 @@ ApplicationWindow {
         function onResult(ok, msg) { toast.show(msg, ok ? "bell-ring" : "triangle-alert") }
     }
 
+    ToolTipStyle {}  // estilo de todos los tooltips
     IncomingCallPopup {}
     // Llamada entrante con LanSpeak minimizado o detrás de otras apps
     CallWindow {

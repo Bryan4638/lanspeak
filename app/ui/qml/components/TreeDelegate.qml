@@ -21,6 +21,8 @@ ItemDelegate {
     required property int count
     required property string role
     required property int unread
+    required property int latency
+    readonly property int latLevel: Theme.latencyLevel(latency)
     property bool selected: false
 
     signal activated()        // doble clic (sala: entrar)
@@ -107,7 +109,7 @@ ItemDelegate {
                 anchors.left: ring.right; anchors.leftMargin: 8
                 anchors.verticalCenter: parent.verticalCenter
                 text: d.name + (d.mine ? " (tú)" : "")
-                color: d.connected ? Theme.text : Theme.textFaint
+                color: !d.connected ? Theme.textFaint : d.latLevel === 2 ? Theme.busy : Theme.text
                 font.pixelSize: 13
                 elide: Text.ElideRight
                 width: Math.min(implicitWidth, d.width - x - 70)
@@ -120,6 +122,15 @@ ItemDelegate {
                 Icon { visible: d.role === "admin"; name: "star"; size: 13; color: "#F5C451"; anchors.verticalCenter: parent.verticalCenter }
                 Icon { visible: d.muted && !d.deafened; name: "mic-off"; size: 13; color: Theme.busy; anchors.verticalCenter: parent.verticalCenter }
                 Icon { visible: d.deafened; name: "headphone-off"; size: 13; color: Theme.busy; anchors.verticalCenter: parent.verticalCenter }
+                Icon {  // latencia alta: ámbar / rojo
+                    id: latIcon
+                    visible: d.kind === "user" && !d.mine && d.connected && d.latLevel > 0
+                    name: "triangle-alert"
+                    size: 13; color: Theme.latencyColor(d.latency); anchors.verticalCenter: parent.verticalCenter
+                    MouseArea { id: latMa; anchors.fill: parent; anchors.margins: -3; hoverEnabled: true }
+                    ToolTip.visible: latMa.containsMouse
+                    ToolTip.text: (d.latLevel === 2 ? "Latencia muy alta: " : "Latencia alta: ") + d.latency + " ms"
+                }
                 Icon {  // colega silenciado por mí
                     visible: d.kind === "user" && !d.mine && (sounds.mutedRevision, sounds.isMuted(d.peerId))
                     name: "bell-off"; size: 12; color: Theme.textFaint; anchors.verticalCenter: parent.verticalCenter

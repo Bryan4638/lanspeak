@@ -73,7 +73,6 @@ Item {
                     icon_: "pencil"; text: ""; implicitWidth: 40; tip: "Editar sala"
                     onClicked: view.editRequested(rooms.myRoomId)
                 }
-                IconButton { icon_: "paperclip"; text: ""; implicitWidth: 40; tip: "Compartir archivo con la sala (o arrástralo aquí)"; onClicked: roomPicker.open() }
                 IconButton { icon_: "log-out"; text: "Salir"; onClicked: rooms.leave() }
             }
             Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Theme.border }
@@ -212,50 +211,14 @@ Item {
             }
         }
 
-        Rectangle {
+        MessageInput {
+            id: input
             Layout.fillWidth: true
-            Layout.preferredHeight: Math.min(160, input.implicitHeight + 32)
-            color: Theme.bg
-            Rectangle {
-                anchors.fill: parent
-                anchors.margins: 12; anchors.topMargin: 4
-                radius: 22
-                color: Theme.surface
-                border.color: input.activeFocus ? Theme.accent : Theme.border
-                ScrollView {
-                    anchors.left: parent.left; anchors.leftMargin: 6
-                    anchors.right: sendBtn.left; anchors.rightMargin: 4
-                    anchors.top: parent.top; anchors.bottom: parent.bottom
-                    TextArea {
-                        id: input
-                        placeholderText: "Mensaje para la sala…"
-                        placeholderTextColor: Theme.textFaint
-                        color: Theme.text
-                        font.pixelSize: 14
-                        wrapMode: TextArea.Wrap
-                        background: null
-                        topPadding: 10; bottomPadding: 10
-                        function submit() {
-                            if (text.trim().length === 0) return
-                            rooms.sendMessage(text); text = ""
-                        }
-                        Keys.onReturnPressed: (e) => { if (e.modifiers & Qt.ShiftModifier) e.accepted = false; else submit() }
-                        Keys.onEnterPressed: submit()
-                    }
-                }
-                RoundButton {
-                    id: sendBtn
-                    anchors.right: parent.right; anchors.rightMargin: 6
-                    anchors.verticalCenter: parent.verticalCenter
-                    width: 34; height: 34
-                    enabled: input.text.trim().length > 0
-                    onClicked: input.submit()
-                    background: Rectangle { radius: 17; color: sendBtn.enabled ? Theme.accent : Theme.surfaceAlt }
-                    contentItem: Item {
-                        Icon { anchors.centerIn: parent; name: "send-horizontal"; size: 17; color: sendBtn.enabled ? "white" : Theme.textFaint }
-                    }
-                }
-            }
+            Layout.preferredHeight: implicitHeight
+            placeholder: "Mensaje para la sala…"
+            attachTip: "Compartir archivo con la sala (o arrástralo aquí)"
+            onSubmitted: (text) => rooms.sendMessage(text)
+            onAttachRequested: roomPicker.open()
         }
     }
 

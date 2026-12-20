@@ -42,6 +42,11 @@ Item {
                     Text { text: Theme.statusLabel(app.currentStatus) + "  ·"; color: Theme.textMuted; font.pixelSize: 12 }
                     Icon { name: "shield-check"; size: 13; color: Theme.online; anchors.verticalCenter: parent.verticalCenter }
                     Text { text: "cifrado de extremo a extremo"; color: Theme.textMuted; font.pixelSize: 12 }
+                    Text { visible: chatLat.visible; text: "  ·"; color: Theme.textMuted; font.pixelSize: 12 }
+                    Icon { id: chatLat; visible: Theme.latencyLevel(app.currentLatency) > 0
+                           name: "triangle-alert"
+                           size: 13; color: Theme.latencyColor(app.currentLatency); anchors.verticalCenter: parent.verticalCenter }
+                    Text { visible: chatLat.visible; text: app.currentLatency + " ms"; color: Theme.latencyColor(app.currentLatency); font.pixelSize: 12 }
                     Text { visible: chatMuted.on; text: "  ·"; color: Theme.textMuted; font.pixelSize: 12 }
                     Icon { id: chatMuted; visible: on; name: "bell-off"; size: 13; color: Theme.textMuted; anchors.verticalCenter: parent.verticalCenter
                            readonly property bool on: (sounds.mutedRevision, sounds.isMuted(app.currentId)) }
@@ -74,12 +79,6 @@ Item {
                     enabled: app.currentConnected
                     tip: app.currentConnected ? "Dar un toque: le sale en el centro de la pantalla con un sonido" : "El colega no está conectado"
                     onClicked: pokeDialog.ask(app.currentId, app.currentName)
-                }
-                IconButton {
-                    icon_: "paperclip"; text: ""; implicitWidth: 40
-                    enabled: app.currentConnected
-                    tip: app.currentConnected ? "Enviar archivo (o arrástralo aquí)" : "El colega no está conectado"
-                    onClicked: filePicker.open()
                 }
                 IconButton { icon_: "info"; text: ""; implicitWidth: 40; tip: "Información del colega"; onClicked: infoPopup.open() }
             }
@@ -142,69 +141,15 @@ Item {
         }
 
         // ------------------------------------------------------ composición
-        Rectangle {
+        MessageInput {
+            id: input
             Layout.fillWidth: true
-            Layout.preferredHeight: Math.min(160, input.implicitHeight + 32)
-            color: Theme.bg
-
-            Rectangle {
-                anchors.fill: parent
-                anchors.margins: 12
-                anchors.topMargin: 4
-                radius: 22
-                color: Theme.surface
-                border.color: input.activeFocus ? Theme.accent : Theme.border
-                Behavior on border.color { ColorAnimation { duration: 150 } }
-
-                ScrollView {
-                    id: scroller
-                    anchors.left: parent.left; anchors.leftMargin: 6
-                    anchors.right: sendBtn.left; anchors.rightMargin: 4
-                    anchors.top: parent.top; anchors.bottom: parent.bottom
-
-                    TextArea {
-                        id: input
-                        placeholderText: "Escribe un mensaje…"
-                        placeholderTextColor: Theme.textFaint
-                        color: Theme.text
-                        font.pixelSize: 14
-                        wrapMode: TextArea.Wrap
-                        background: null
-                        topPadding: 10; bottomPadding: 10
-                        selectByMouse: true
-
-                        function submit() {
-                            if (text.trim().length === 0) return
-                            app.sendMessage(text)
-                            text = ""
-                        }
-                        // Enter envía; Shift+Enter hace salto de línea
-                        Keys.onReturnPressed: (event) => {
-                            if (event.modifiers & Qt.ShiftModifier) event.accepted = false
-                            else submit()
-                        }
-                        Keys.onEnterPressed: (event) => submit()
-                        onTextChanged: if (text.length > 0) app.userTyping()
-                    }
-                }
-
-                RoundButton {
-                    id: sendBtn
-                    anchors.right: parent.right; anchors.rightMargin: 6
-                    anchors.verticalCenter: parent.verticalCenter
-                    width: 34; height: 34
-                    enabled: input.text.trim().length > 0
-                    onClicked: input.submit()
-                    background: Rectangle {
-                        radius: 17
-                        color: sendBtn.enabled ? (sendBtn.pressed ? Qt.darker(Theme.accent, 1.2) : Theme.accent) : Theme.surfaceAlt
-                        Behavior on color { ColorAnimation { duration: 120 } }
-                    }
-                    contentItem: Item {
-                        Icon { anchors.centerIn: parent; name: "send-horizontal"; size: 17; color: sendBtn.enabled ? "white" : Theme.textFaint }
-                    }
-                }
-            }
+            Layout.preferredHeight: implicitHeight
+            attachEnabled: app.currentConnected
+            attachTip: app.currentConnected ? "Enviar archivo (o arrástralo aquí)" : "El colega no está conectado"
+            onSubmitted: (text) => app.sendMessage(text)
+            onAttachRequested: filePicker.open()
+            onTyping: app.userTyping()
         }
     }
 
@@ -221,10 +166,17 @@ Item {
         onFilesDropped: (urls) => { for (const u of urls) files.sendToPeer(app.currentId, u.toString()) }
     }
 
-    // Al cambiar de conversación, foco en el campo de texto
+    // Al cambiar de conversación, foco en el campo de texto. `currentChanged` también
+    // salta cuando cambian datos del colega (p. ej. la latencia cada pocos segundos):
+    // solo se mueve el foco si de verdad cambió la conversación y no hay un diálogo abierto.
+    property string focusedPeer: ""
     Connections {
         target: app
-        function onCurrentChanged() { input.forceActiveFocus() }
+        function onCurrentChanged() {
+            if (app.currentId === chat.focusedPeer) return
+            chat.focusedPeer = app.currentId
+            if (!Overlay.overlay || Overlay.overlay.children.every(c => !c.visible)) input.forceActiveFocus()
+        }
     }
 
     // ------------------------------------------------------ info del colega

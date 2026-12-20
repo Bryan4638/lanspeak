@@ -32,6 +32,7 @@ class Row:
     count: int = 0
     role: str = ""  # owner | admin | ""
     unread: int = 0
+    latency: int = -1  # ms (media de las últimas medidas) · -1 = desconocida
 
 
 ROLES = list(Row.__dataclass_fields__)

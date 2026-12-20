@@ -106,6 +106,7 @@ class RoomsBridge(QObject):
         self._tasks: set[asyncio.Task] = set()
         self._busy = False
         self._speaking: set[str] = set()
+        self._lat: dict[str, list[int]] = {}  # últimas medidas de latencia por colega
 
         # Recalcular el árbol como mucho cada 50 ms (agrupa ráfagas de eventos)
         self._rebuild_timer = QTimer(self, singleShot=True, interval=50)
@@ -170,6 +171,19 @@ class RoomsBridge(QObject):
         self.schedule()
 
     # -------------------------------------------------------- árbol
+    LAT_SAMPLES = 3
+
+    def _latency(self, pid: str, p) -> int:
+        """Media de las últimas medidas: un pico aislado no pone a nadie en rojo."""
+        ms = getattr(p, "latency_ms", None) if p and p.connected else None
+        if ms is None:
+            self._lat.pop(pid, None)
+            return -1
+        hist = self._lat.setdefault(pid, [])
+        if not hist or hist[-1] != ms:  # el árbol se recalcula a menudo: no repetir la misma medida
+            hist.append(ms)
+            del hist[:-self.LAT_SAMPLES]
+        return round(sum(hist) / len(hist))
     def _peer_name(self, peer_id: str) -> str:
         if peer_id == self._node.identity.peer_id:
             return self._node.nickname
@@ -195,6 +209,7 @@ class RoomsBridge(QObject):
                 deafened=self._r.deafened if is_me else bool(pres and pres.deafened),
                 mine=is_me, role=role if role in ("owner", "admin") else "",
                 unread=self._peers.unread(pid),
+                latency=-1 if is_me else self._latency(pid, p),
             )
 
         def add_room(room: Room, depth: int) -> None:
@@ -224,7 +239,7 @@ class RoomsBridge(QObject):
         for p in online:
             rows.append(Row(key=f"u:{p.peer_id}", kind="user", peerId=p.peer_id, name=p.name,
                             color=avatar_color(p.peer_id), status=p.status, connected=p.connected,
-                            unread=self._peers.unread(p.peer_id)))
+                            unread=self._peers.unread(p.peer_id), latency=self._latency(p.peer_id, p)))
         if offline:
             rows.append(Row(key="s:offline", kind="section", name="DESCONECTADOS", count=len(offline)))
             for p in offline:

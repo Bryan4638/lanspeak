@@ -127,6 +127,7 @@ Popup {
         contentWidth: availableWidth
         implicitHeight: mainCol.implicitHeight
         ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+        ScrollBar.vertical.policy: ScrollBar.AlwaysOff  // sin barra visible: se desplaza con rueda o trackpad
       ColumnLayout {
         id: mainCol
         width: sv.availableWidth
