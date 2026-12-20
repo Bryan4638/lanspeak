@@ -117,6 +117,11 @@ ApplicationWindow {
         target: files
         function onError(msg) { toast.show(msg, "triangle-alert") }
     }
+    AvatarEditor { id: avatarEditor; objectName: "avatarEditor" }
+    Connections {
+        target: avatars
+        function onError(msg) { toast.show(msg, "triangle-alert") }
+    }
     Connections {
         target: voicemsg
         function onError(msg) { toast.show(msg, "mic-off") }
@@ -326,12 +331,16 @@ ApplicationWindow {
                     Avatar {
                         id: myAvatar
                         x: win.sidebarCollapsed ? (parent.width - width) / 2 : 20
-                        TapHandler { enabled: win.sidebarCollapsed; onTapped: statusMenu.popup() }
-                        HoverHandler { enabled: win.sidebarCollapsed; cursorShape: Qt.PointingHandCursor }
+                        TapHandler { onTapped: win.sidebarCollapsed ? statusMenu.popup() : avatarEditor.open() }
+                        HoverHandler { id: myAvHover; cursorShape: Qt.PointingHandCursor }
+                        ToolTip.visible: myAvHover.hovered && !win.sidebarCollapsed
+                        ToolTip.delay: 600
+                        ToolTip.text: "Cambiar avatar"
                         anchors.verticalCenter: parent.verticalCenter
                         size: 42
                         name: app.nickname
                         tint: app.avatarColor
+                        peerId: avatars.myId
                         status: app.status
                     }
                     Column {
@@ -389,6 +398,17 @@ ApplicationWindow {
                             }
                         }
                         MenuSeparator { contentItem: Rectangle { implicitHeight: 1; color: Theme.border } }
+                        MenuItem {
+                            text: "Cambiar avatar…"
+                            onTriggered: avatarEditor.open()
+                            contentItem: Row {
+                                spacing: 10
+                                leftPadding: 2
+                                Icon { name: "smile"; size: 14; color: Theme.textMuted; anchors.verticalCenter: parent.verticalCenter }
+                                Text { text: "Cambiar avatar…"; color: Theme.text; font.pixelSize: 13 }
+                            }
+                            background: Rectangle { color: parent.highlighted ? Theme.surfaceHover : "transparent"; radius: 6 }
+                        }
                         MenuItem {
                             text: "Salir de LanSpeak"
                             onTriggered: app.quitApp()
@@ -603,6 +623,7 @@ ApplicationWindow {
                         size: 64
                         name: app.nickname
                         tint: app.avatarColor
+                        peerId: avatars.myId
                     }
                 }
                 Column {

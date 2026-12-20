@@ -121,7 +121,7 @@ Item {
                         Avatar {
                             anchors.horizontalCenter: parent.horizontalCenter
                             y: 4; size: 48
-                            name: p.modelData.name; tint: p.modelData.color
+                            name: p.modelData.name; tint: p.modelData.color; peerId: p.modelData.peerId
                         }
                         Rectangle {
                             visible: p.modelData.muted || p.modelData.deafened

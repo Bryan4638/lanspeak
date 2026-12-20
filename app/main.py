@@ -29,6 +29,7 @@ from app.ui.bridges.updates_bridge import UpdatesBridge
 from app.ui.bridges.video_bridge import VideoBridge, VideoView
 from app.ui.bridges.voice_bridge import VoiceBridge
 from app.ui.bridges.voicemsg_bridge import VoiceMsgBridge
+from app.ui.bridges.avatars_bridge import AvatarsBridge
 from app.ui.icons import IconProvider
 from app.ui.notifier import Notifier
 
@@ -113,6 +114,7 @@ class UI:
         self.sounds = SoundsBridge(node)
         self.pokes = PokesBridge(node, self.sounds)
         self.voicemsg = VoiceMsgBridge(node)
+        self.avatars = AvatarsBridge(node)
         self.voice.on_self_toggle.append(self.sounds.self_toggle)
         self.notifier = Notifier(node.db)
         # Salir de verdad: bandeja, menú, Cmd+Q o al instalar una actualización
@@ -130,7 +132,7 @@ class UI:
         self.engine.warnings.connect(lambda ws: [logging.warning("QML: %s", w.toString()) for w in ws])
         ctx = self.engine.rootContext()
         for name, obj in (("app", self.app), ("peersModel", self.model), ("messagesModel", self.messages),
-                          ("voice", self.voice), ("rooms", self.rooms), ("files", self.files), ("video", self.video), ("updates", self.updates), ("notifier", self.notifier), ("pokes", self.pokes), ("sounds", self.sounds), ("voicemsg", self.voicemsg),
+                          ("voice", self.voice), ("rooms", self.rooms), ("files", self.files), ("video", self.video), ("updates", self.updates), ("notifier", self.notifier), ("pokes", self.pokes), ("sounds", self.sounds), ("voicemsg", self.voicemsg), ("avatars", self.avatars),
                           ("treeModel", self.rooms.tree), ("roomMessagesModel", self.rooms.messages)):
             ctx.setContextProperty(name, obj)
         self.engine.load(QUrl.fromLocalFile(str(QML_DIR / "Main.qml")))

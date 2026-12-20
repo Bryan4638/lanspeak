@@ -34,6 +34,7 @@ ItemDelegate {
             size: 36
             name: d.name
             tint: d.avatarColor
+            peerId: d.peerId
             status: d.status
             opacity: d.connected ? 1 : 0.45
         }

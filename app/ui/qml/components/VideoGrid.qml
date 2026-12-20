@@ -31,6 +31,7 @@ Item {
                 name: modelData.name
                 kind: modelData.kind
                 tint: modelData.color
+                peerId: modelData.peerId
                 speaking: modelData.me ? voice.transmitting : rooms.speakingPeers.indexOf(modelData.peerId) >= 0
                 onClicked: grid.focused = grid.focused === modelData.stream ? "" : modelData.stream
             }

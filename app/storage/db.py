@@ -111,6 +111,11 @@ class Database:
         )
         self.conn.commit()
 
+    def items_with_prefix(self, prefix: str) -> list[tuple[str, str]]:
+        esc = prefix.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        return [(r[0], r[1]) for r in self.conn.execute(
+            "SELECT key, value FROM settings WHERE key LIKE ? ESCAPE '\\'", (esc + "%",))]
+
     # peers
     def remember_peer(self, peer_id: str, name: str, address: str, port: int) -> None:
         now = time.time()

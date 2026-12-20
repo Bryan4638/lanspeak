@@ -8,6 +8,7 @@ Rectangle {
     property string name
     property string kind: "camera"
     property color tint: Theme.accent
+    property string peerId: ""
     property bool speaking: false
     property bool compact: false
     signal clicked()
@@ -30,7 +31,7 @@ Rectangle {
         anchors.centerIn: parent
         visible: !vv.hasFrame
         spacing: 10
-        Avatar { anchors.horizontalCenter: parent.horizontalCenter; size: tile.compact ? 36 : 56; name: tile.name; tint: tile.tint }
+        Avatar { anchors.horizontalCenter: parent.horizontalCenter; size: tile.compact ? 36 : 56; name: tile.name; tint: tile.tint; peerId: tile.peerId }
         Text {
             anchors.horizontalCenter: parent.horizontalCenter
             visible: !tile.compact

@@ -10,6 +10,7 @@ import logging
 import socket
 
 from app.config import Settings
+from app.core.avatars import AvatarService
 from app.core.chat import ChatService
 from app.core.discovery import Discovery
 from app.core.files import FileService
@@ -80,6 +81,7 @@ class Node:
 
         self.pokes = PokeService(self.peers, self.chat)
         self.updates = UpdateService(self.peers, self.db, settings.data_dir / "updates")
+        self.avatars = AvatarService(self.peers, self.db, settings.data_dir / "avatars")
 
     @property
     def addresses(self) -> list[str]:

@@ -38,7 +38,7 @@ Popup {
                     }
                 }
             }
-            Avatar { anchors.centerIn: parent; size: 76; name: voice.callPeerName; tint: voice.callPeerColor }
+            Avatar { anchors.centerIn: parent; size: 76; name: voice.callPeerName; tint: voice.callPeerColor; peerId: voice.callPeerId }
         }
         Text {
             Layout.alignment: Qt.AlignHCenter

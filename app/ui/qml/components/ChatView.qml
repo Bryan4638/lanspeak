@@ -24,6 +24,7 @@ Item {
                 size: 38
                 name: app.currentName
                 tint: app.currentColor
+                peerId: app.currentId
                 status: app.currentStatus
                 opacity: app.currentConnected ? 1 : 0.5
             }
@@ -218,6 +219,7 @@ Item {
                 size: 72
                 name: app.currentName
                 tint: app.currentColor
+                peerId: app.currentId
                 status: app.currentStatus
             }
             Text {

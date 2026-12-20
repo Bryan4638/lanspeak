@@ -119,6 +119,7 @@ Window {
                             size: 48
                             name: pw.current ? pw.current.name : ""
                             tint: pw.current ? pw.current.color : Theme.accent
+                            peerId: pw.current ? pw.current.peerId : ""
                         }
                         Rectangle {  // campanita sobre el avatar
                             anchors.right: parent.right; anchors.bottom: parent.bottom

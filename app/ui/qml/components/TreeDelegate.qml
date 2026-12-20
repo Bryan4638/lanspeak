@@ -85,6 +85,7 @@ ItemDelegate {
                 size: 26
                 name: d.name
                 tint: d.color
+                peerId: d.peerId
                 status: d.kind === "user" && d.roomId === "" && d.connected ? d.status : ""
                 opacity: d.connected ? 1 : 0.4
             }
@@ -163,6 +164,7 @@ ItemDelegate {
                 size: 20
                 name: d.name
                 tint: d.color
+                peerId: d.peerId
                 opacity: d.connected ? 1 : 0.4
             }
             Text {

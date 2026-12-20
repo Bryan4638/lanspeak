@@ -27,6 +27,7 @@ Rectangle {
         property bool speaking: false
         property bool mutedIcon: false
         property string label
+        property string peerId
         implicitWidth: 120; implicitHeight: 120
         Rectangle {  // anillo verde al hablar
             anchors.centerIn: av
@@ -39,7 +40,7 @@ Rectangle {
             Behavior on opacity { NumberAnimation { duration: 120 } }
             Behavior on scale { NumberAnimation { duration: 120 } }
         }
-        Avatar { id: av; anchors.horizontalCenter: parent.horizontalCenter; y: 6; size: 72; name: sa.name; tint: sa.tint }
+        Avatar { id: av; anchors.horizontalCenter: parent.horizontalCenter; y: 6; size: 72; name: sa.name; tint: sa.tint; peerId: sa.peerId }
         Rectangle {
             visible: sa.mutedIcon
             anchors.right: av.right; anchors.bottom: av.bottom
@@ -90,6 +91,7 @@ Rectangle {
                 name: panel.mainTile ? panel.mainTile.name : ""
                 kind: panel.mainTile ? panel.mainTile.kind : "camera"
                 tint: panel.mainTile ? panel.mainTile.color : Theme.accent
+                peerId: panel.mainTile ? panel.mainTile.peerId : ""
                 speaking: panel.mainTile && !panel.mainTile.me ? voice.remoteSpeaking : voice.transmitting
                 onClicked: panel.expanded = !panel.expanded
 
@@ -101,6 +103,7 @@ Rectangle {
                     stream: "me"; name: "Tú"
                     kind: panel.myTile ? panel.myTile.kind : "camera"
                     tint: app.avatarColor
+                    peerId: avatars.myId
                     speaking: voice.transmitting
                 }
             }
@@ -111,12 +114,12 @@ Rectangle {
             Layout.alignment: Qt.AlignHCenter
             spacing: 40
             SpeakerAvatar {
-                name: app.nickname; tint: app.avatarColor; label: "Tú"
+                name: app.nickname; tint: app.avatarColor; label: "Tú"; peerId: avatars.myId
                 speaking: voice.transmitting && voice.callState === "active"
                 mutedIcon: voice.muted || voice.deafened
             }
             SpeakerAvatar {
-                name: voice.callPeerName; tint: voice.callPeerColor; label: voice.callPeerName
+                name: voice.callPeerName; tint: voice.callPeerColor; label: voice.callPeerName; peerId: voice.callPeerId
                 speaking: voice.remoteSpeaking
                 mutedIcon: voice.peerMuted || voice.peerDeafened
                 opacity: voice.callState === "active" ? 1 : 0.5

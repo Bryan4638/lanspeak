@@ -105,7 +105,7 @@ Window {
                             Rectangle { anchors.fill: parent; radius: 15; color: "transparent"; border.width: 2
                                         border.color: Theme.online; opacity: modelData.speaking ? 1 : 0
                                         Behavior on opacity { NumberAnimation { duration: 100 } } }
-                            Avatar { anchors.centerIn: parent; size: 24; name: modelData.name === "Tú" ? app.nickname : modelData.name; tint: modelData.color }
+                            Avatar { anchors.centerIn: parent; size: 24; name: modelData.name === "Tú" ? app.nickname : modelData.name; tint: modelData.color; peerId: modelData.me ? avatars.myId : modelData.peerId }
                         }
                         Text {
                             width: col.width - 30 - 8 - 40
@@ -142,7 +142,7 @@ Window {
                         Rectangle { anchors.fill: parent; radius: 19; color: "transparent"; border.width: 2.5
                                     border.color: Theme.online; opacity: modelData.speaking ? 1 : 0
                                     Behavior on opacity { NumberAnimation { duration: 100 } } }
-                        Avatar { anchors.centerIn: parent; size: 31; name: modelData.name === "Tú" ? app.nickname : modelData.name; tint: modelData.color }
+                        Avatar { anchors.centerIn: parent; size: 31; name: modelData.name === "Tú" ? app.nickname : modelData.name; tint: modelData.color; peerId: modelData.me ? avatars.myId : modelData.peerId }
                         Rectangle {
                             visible: modelData.muted || modelData.deafened
                             anchors.right: parent.right; anchors.bottom: parent.bottom
