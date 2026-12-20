@@ -19,6 +19,7 @@ ColumnLayout {
     property int downloads
     property string ext
     property bool inRoom: false
+    readonly property bool video: files.isVideo(name)
     readonly property color fg: outgoing ? "white" : Theme.text
     readonly property color fgMuted: outgoing ? "#b8ffffff" : Theme.textMuted
 
@@ -134,7 +135,9 @@ ColumnLayout {
     Flow {
         Layout.fillWidth: true
         spacing: 6
-        Act { visible: !card.outgoing && card.status === "offered"; text: "Descargar"; main_: true; onClicked: files.accept(card.fid) }
+        Act { visible: !card.outgoing && card.video && ["offered", "transferring", "paused", "interrupted"].indexOf(card.status) >= 0
+              text: "Reproducir"; main_: true; onClicked: files.play(card.fid) }
+        Act { visible: !card.outgoing && card.status === "offered"; text: "Descargar"; main_: !card.video; onClicked: files.accept(card.fid) }
         Act { visible: !card.outgoing && card.status === "offered" && !card.inRoom; text: "Rechazar"; onClicked: files.decline(card.fid) }
         Act { visible: !card.outgoing && (card.status === "interrupted" || card.status === "failed"); text: "Reintentar"; main_: true; onClicked: files.resume(card.fid) }
         Act { visible: !card.outgoing && card.status === "paused"; text: "Reanudar"; main_: true; onClicked: files.resume(card.fid) }

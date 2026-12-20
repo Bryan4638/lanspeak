@@ -12,6 +12,7 @@ from pathlib import Path
 from PySide6.QtCore import QMimeData, QObject, QUrl, Signal, Slot
 from PySide6.QtGui import QDesktopServices, QGuiApplication, QImage
 
+from app.core import stream
 from app.core.files import Transfer
 from app.core.node import Node
 
@@ -60,6 +61,7 @@ def file_role(t: Transfer | None, fid: str | None, role: str):
 
 class FilesBridge(QObject):
     error = Signal(str)
+    info = Signal(str)
     transferCompleted = Signal(str, str)  # (nombre, quién) para avisos
 
     def __init__(self, node: Node, refresh, parent=None) -> None:
@@ -69,6 +71,7 @@ class FilesBridge(QObject):
         self._refresh = refresh  # callable(fid): refresca la fila en los modelos de chat
         self._tasks: set[asyncio.Task] = set()
         self._f.on_update.append(self._updated)
+        self._stream: stream.StreamServer | None = None
 
     def _updated(self, t: Transfer) -> None:
         self._refresh(t.fid)
@@ -175,6 +178,38 @@ class FilesBridge(QObject):
     @Slot(str)
     def resume(self, fid: str) -> None:
         self._f.resume(fid)
+
+    @Slot(str, result=bool)
+    def isVideo(self, name: str) -> bool:
+        return stream.is_video(name)
+
+    @Slot(str)
+    def play(self, fid: str) -> None:
+        """Reproduce un vídeo aunque no haya terminado de bajar (lo empieza a descargar si hace falta)."""
+        t = self._f.get(fid)
+        if not t or t.outgoing:
+            return
+        if t.status == "completed":
+            return self.open(fid)
+        if t.status in ("offered", "interrupted", "paused", "failed"):
+            self._f.accept(fid)
+
+        async def go() -> None:
+            if self._stream is None:
+                self._stream = stream.StreamServer(self._f)
+            await self._stream.start()
+            url = self._stream.url(t)
+            player = stream.open_in_player(url)
+            if player:
+                self.info.emit(f"Reproduciendo en {player} mientras se descarga…")
+            else:
+                QDesktopServices.openUrl(QUrl(url))
+                self.info.emit("Reproduciendo en el navegador mientras se descarga (con VLC se ven más formatos)")
+        self._run(go())
+
+    def close(self) -> None:
+        if self._stream is not None:
+            self._run(self._stream.close())
 
     @Slot(str)
     def open(self, fid: str) -> None:

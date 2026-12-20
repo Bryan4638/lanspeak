@@ -119,6 +119,7 @@ ApplicationWindow {
     Connections {
         target: files
         function onError(msg) { toast.show(msg, "triangle-alert") }
+        function onInfo(msg) { toast.show(msg, "play") }
     }
     AvatarEditor { id: avatarEditor; objectName: "avatarEditor" }
     Connections {

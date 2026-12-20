@@ -173,6 +173,7 @@ class UI:
         self.notifier.close()
         self.sounds.close()
         self.voicemsg.close()
+        self.files.close()
         self.engine.deleteLater()
         self.engine = None
 

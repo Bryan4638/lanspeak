@@ -8,6 +8,9 @@
      emisor → receptor:  frames cifrados {i, d} de 256 KiB … y al final {end, sha256}
 3. VERIFICACIÓN: el receptor calcula SHA-256 del archivo completo y lo compara.
 4. REANUDAR: el .part se conserva; se pide desde el último bloque completo.
+5. RANGOS: {file_get ..., offset, count} sirve solo `count` bloques (sin el
+   SHA-256 final ni cambiar el estado). Lo usa la reproducción mientras se
+   descarga para pedir el índice de un vídeo (al final) o saltar adelante.
 
 Estados:
   saliente: offered → transferring → completed | declined | cancelled | failed
@@ -47,6 +50,7 @@ log = logging.getLogger(__name__)
 
 CHUNK = 1024 * 1024
 PIPELINE = 6  # bloques cifrándose/descifrándose en paralelo
+MAX_RANGE_CHUNKS = 16  # un rango pide como mucho 16 MiB
 END_INDEX = 2**64 - 1  # bloque final: lleva el SHA-256
 
 # libsodium suelta el GIL mientras cifra: varios hilos cifran bloques a la vez
@@ -321,6 +325,29 @@ class FileService:
         self._set(t, "transferring")
         self._tasks[t.fid] = asyncio.ensure_future(self._download(t))
 
+    async def fetch_range(self, t: Transfer, index: int, count: int) -> list[bytes]:
+        """Pide al emisor `count` bloques desde `index` (descifrados y verificados uno a uno)."""
+        total = (t.size + CHUNK - 1) // CHUNK
+        count = max(1, min(count, MAX_RANGE_CHUNKS, total - index))
+        conn = self.peers.connections.get(t.peer_id)
+        if t.outgoing or not conn or not 0 <= index < total:
+            raise RuntimeError("No se puede pedir ese trozo del archivo")
+        reader, writer = await asyncio.wait_for(asyncio.open_connection(conn.remote_host, t.port), 5)
+        try:
+            await protocol.write_frame(writer, {"t": FILE_GET, "fid": t.fid, "from": self.peers.identity.peer_id,
+                                                "token": t.token, "offset": index * CHUNK, "count": count})
+            head = await asyncio.wait_for(protocol.read_frame(reader), 10)
+            if head.get("t") != "file_ok":
+                raise RuntimeError(head.get("reason") or "El emisor rechazó el rango")
+            out = []
+            loop = asyncio.get_running_loop()
+            for i in range(index, index + count):
+                frame = await asyncio.wait_for(protocol.read_raw(reader), 30)
+                out.append(await loop.run_in_executor(_crypto_pool, open_chunk, t.key, i, frame))
+            return out
+        finally:
+            writer.close()
+
     def _part(self, t: Transfer) -> Path:
         return Path(t.path + ".part")
 
@@ -358,7 +385,7 @@ class FileService:
 
                 async def flush_one() -> None:
                     data = await pending.popleft()
-                    await loop.run_in_executor(None, f.write, data)
+                    await loop.run_in_executor(None, _write_flush, f, data)  # en disco: se puede reproducir ya
                     t.done += len(data)
 
                 while index < total:
@@ -417,6 +444,8 @@ class FileService:
     # ============================================================= servir
     async def _serve(self, first: dict, reader, writer) -> None:
         fid, who, token, offset = first.get("fid"), first.get("from"), first.get("token"), first.get("offset", 0)
+        count = first.get("count")
+        ranged = isinstance(count, int) and not isinstance(count, bool) and count > 0
         t = self.transfers.get(fid) if isinstance(fid, str) else None
 
         async def refuse(reason: str) -> None:
@@ -438,12 +467,15 @@ class FileService:
             return await refuse("El archivo original ya no está disponible")
         if not isinstance(offset, int) or offset < 0 or offset > t.size or offset % CHUNK:
             return await refuse("Desplazamiento inválido")
+        if ranged and (offset >= t.size or count > MAX_RANGE_CHUNKS):
+            return await refuse("Rango inválido")
 
         await protocol.write_frame(writer, {"t": "file_ok", "size": t.size})
         loop = asyncio.get_running_loop()
-        private = t.room_id is None
+        private = t.room_id is None and not ranged  # un rango no cambia el estado ni el progreso
         if private:
             self._set(t, "transferring")
+        left = count if ranged else -1
         f = await loop.run_in_executor(None, open, src, "rb")
         try:
             await loop.run_in_executor(None, f.seek, offset)
@@ -460,8 +492,9 @@ class FileService:
             eof = False
             while not eof or pending:
                 if not eof and len(pending) < PIPELINE:
-                    data = await loop.run_in_executor(None, f.read, CHUNK)
+                    data = await loop.run_in_executor(None, f.read, CHUNK) if left != 0 else b""
                     if data:
+                        left -= 1
                         pending.append((len(data), loop.run_in_executor(_crypto_pool, seal_chunk, t.key, index, data)))
                         index += 1
                         continue
@@ -476,9 +509,10 @@ class FileService:
                         t.speed = (sent - last_bytes) / max(1e-3, now - last_t)
                         last_bytes, last_t, last_emit = sent, now, now
                         self._emit(t)
-            digest = await self._hash(t)
-            protocol.write_raw(writer, seal_chunk(t.key, END_INDEX, digest.encode()))
-            await writer.drain()
+            if not ranged:
+                digest = await self._hash(t)
+                protocol.write_raw(writer, seal_chunk(t.key, END_INDEX, digest.encode()))
+                await writer.drain()
         except (ConnectionError, OSError) as e:
             if private and t.status == "transferring":
                 self._set(t, "offered", f"Interrumpido: {e}")  # el receptor puede reanudar
@@ -527,6 +561,11 @@ class FileService:
         for task in list(self._tasks.values()):
             task.cancel()
         await asyncio.gather(*self._tasks.values(), return_exceptions=True)
+
+
+def _write_flush(f, data: bytes) -> None:
+    f.write(data)
+    f.flush()
 
 
 def _open_part(part: Path, offset: int):
