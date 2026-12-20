@@ -292,6 +292,14 @@ Popup {
                     onToggled: (on) => { app.setUiSetting("compactOnMinimize", on ? "1" : "0"); on_ = on }
                 }
 
+                Label_ { text: "PRIVACIDAD"; Layout.topMargin: 6 }
+                Toggle {
+                    title: "Enviar confirmaciones de lectura"
+                    detail: "Los demás ven cuándo has leído sus mensajes (privados y de sala). Que te ha llegado se confirma siempre."
+                    checked: app.readReceipts
+                    onToggled: (on) => app.setReadReceipts(on)
+                }
+
                 Label_ { text: "ACTUALIZACIONES"; Layout.topMargin: 6 }
                 RowLayout {
                     Layout.fillWidth: true

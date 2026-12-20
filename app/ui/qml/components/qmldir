@@ -39,3 +39,4 @@ VideoWindow 1.0 VideoWindow.qml
 CompactWindow 1.0 CompactWindow.qml
 VoiceCard 1.0 VoiceCard.qml
 AvatarEditor 1.0 AvatarEditor.qml
+MessageInfoPopup 1.0 MessageInfoPopup.qml

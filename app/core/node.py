@@ -82,6 +82,13 @@ class Node:
         self.pokes = PokeService(self.peers, self.chat)
         self.updates = UpdateService(self.peers, self.db, settings.data_dir / "updates")
         self.avatars = AvatarService(self.peers, self.db, settings.data_dir / "avatars")
+        self.set_read_receipts(self.db.get("privacy.read_receipts", "1") == "1", save=False)
+
+    def set_read_receipts(self, on: bool, save: bool = True) -> None:
+        """Privacidad: si está desactivado, nadie sabe cuándo he visto sus mensajes."""
+        self.chat.send_read_receipts = self.rooms.send_read_receipts = on
+        if save:
+            self.db.set("privacy.read_receipts", "1" if on else "0")
 
     @property
     def addresses(self) -> list[str]:

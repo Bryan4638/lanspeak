@@ -10,7 +10,8 @@ from PySide6.QtCore import QAbstractListModel, QByteArray, QModelIndex, Property
 from app.core.node import Node
 from app.core.rooms import LOBBY_ID, Room, RoomError, RoomMessage
 from app.ui.bridges.files_bridge import FILE_ROLES, file_role
-from app.ui.bridges.messages_model import day_label, group_reactions, last_seen_label, reply_view
+from app.ui.bridges.messages_model import (day_label, group_reactions, last_seen_label, receipt_state,
+                                           reply_view)
 from app.ui.bridges.peers_model import PeersModel, avatar_color
 from app.ui.bridges.tree_model import Row, TreeModel
 
@@ -25,12 +26,14 @@ class RoomMessagesModel(QAbstractListModel):
     """Chat de la sala: como el privado pero con autor y color por persona."""
 
     ROLES = ["mid", "text", "outgoing", "time", "senderName", "senderColor", "day", "grouped",
-             "reply", "reactions"] + FILE_ROLES
+             "reply", "reactions", "receipt"] + FILE_ROLES
 
     def __init__(self, me: str, parent=None, file_lookup=lambda fid: None,
-                 reactions_lookup=lambda mid: [], name_lookup=lambda pid: pid[:6]) -> None:
+                 reactions_lookup=lambda mid: [], name_lookup=lambda pid: pid[:6],
+                 receipt_lookup=lambda mid: (0, 0, 0)) -> None:
         super().__init__(parent)
         self._me = me
+        self._receipts = receipt_lookup
         self._file_lookup = file_lookup
         self._reactions = reactions_lookup
         self._name = name_lookup
@@ -73,6 +76,8 @@ class RoomMessagesModel(QAbstractListModel):
             return reply_view(m.reply, self._me, self._room_name)
         if name == "reactions":
             return group_reactions(self._reactions(m.mid), self._me, self._room_name)
+        if name == "receipt":
+            return receipt_state(self._receipts(m.mid)) if m.sender_id == self._me else ""
         return None
 
     def _room_name(self, pid: str) -> str:
@@ -85,10 +90,16 @@ class RoomMessagesModel(QAbstractListModel):
         return next((i for i in range(len(self._items) - 1, -1, -1) if self._items[i].mid == mid), -1)
 
     def refresh_reactions(self, mid: str) -> None:
+        self._refresh_role(mid, "reactions")
+
+    def refresh_receipt(self, mid: str) -> None:
+        self._refresh_role(mid, "receipt")
+
+    def _refresh_role(self, mid: str, role: str) -> None:
         i = self.indexOfMid(mid)
         if i >= 0:
             idx = self.index(i)
-            self.dataChanged.emit(idx, idx, [Qt.UserRole + 1 + self.ROLES.index("reactions")])
+            self.dataChanged.emit(idx, idx, [Qt.UserRole + 1 + self.ROLES.index(role)])
 
     def load(self, room_id: str | None, items: list[RoomMessage]) -> None:
         self.beginResetModel()
@@ -127,7 +138,8 @@ class RoomsBridge(QObject):
         self.tree = TreeModel(self)
         self.messages = RoomMessagesModel(node.identity.peer_id, self, file_lookup=node.files.get,
                                           reactions_lookup=node.db.reactions,
-                                          name_lookup=lambda pid: node.peers.peers[pid].name if pid in node.peers.peers else "?")
+                                          name_lookup=lambda pid: node.peers.peers[pid].name if pid in node.peers.peers else "?",
+                                          receipt_lookup=node.db.receipt_counts)
         self._tasks: set[asyncio.Task] = set()
         self._busy = False
         self._speaking: set[str] = set()
@@ -140,6 +152,7 @@ class RoomsBridge(QObject):
         self._r.on_changed.append(self._changed)
         self._r.on_message.append(self._message)
         self._r.on_reaction.append(self.messages.refresh_reactions)
+        self._r.on_receipt.append(self.messages.refresh_receipt)
         self._r.on_left.append(self._left)
         node.room_voice.on_speaking.append(self._speaking_changed)
         node.room_voice.on_mode.append(lambda sn: self.roomChanged.emit())
@@ -177,6 +190,11 @@ class RoomsBridge(QObject):
     def _changed(self) -> None:
         self.schedule()
         self.roomChanged.emit()
+
+    @Slot()
+    def markRead(self) -> None:
+        """La sala está a la vista (ventana activa): confirma los mensajes como vistos."""
+        self._r.mark_read()
 
     def _message(self, m: RoomMessage) -> None:
         self.messages.append(m)

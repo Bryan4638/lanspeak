@@ -50,6 +50,14 @@ CREATE TABLE IF NOT EXISTS reactions (
     ts      REAL NOT NULL,
     PRIMARY KEY (mid, peer_id, emoji)
 );
+CREATE TABLE IF NOT EXISTS receipts (   -- confirmaciones por persona (privado y salas; archivos por fid)
+    mid         TEXT NOT NULL,
+    peer_id     TEXT NOT NULL,
+    delivered   REAL,
+    read        REAL,
+    downloaded  REAL,
+    PRIMARY KEY (mid, peer_id)
+);
 CREATE TABLE IF NOT EXISTS files (
     fid       TEXT PRIMARY KEY,
     peer_id   TEXT NOT NULL,     -- el otro extremo (en salas: quien lo envía, o "" si soy yo)
@@ -91,6 +99,9 @@ class Database:
         cols = {r[1] for r in self.conn.execute("PRAGMA table_info(files)")}
         if "kind" not in cols:  # "" = archivo normal · "voice" = mensaje de voz
             self.conn.execute("ALTER TABLE files ADD COLUMN kind TEXT NOT NULL DEFAULT ''")
+        cols = {r[1] for r in self.conn.execute("PRAGMA table_info(room_messages)")}
+        if "seen" not in cols:  # recibidos: ya confirmé que los vi
+            self.conn.execute("ALTER TABLE room_messages ADD COLUMN seen INTEGER NOT NULL DEFAULT 0")
         cols = {r[1] for r in self.conn.execute("PRAGMA table_info(messages)")}
         if "kind" not in cols:  # "" = texto/archivo · "poke" = toque
             self.conn.execute("ALTER TABLE messages ADD COLUMN kind TEXT NOT NULL DEFAULT ''")
@@ -213,6 +224,46 @@ class Database:
         return self.conn.execute(
             "SELECT mid, room_id, sender_id, sender_name, text, ts, fid, reply FROM room_messages WHERE mid=?", (mid,)
         ).fetchone()
+
+    def unseen_room_messages(self, room_id: str, me: str) -> list[tuple[str, str]]:
+        """[(mid, autor)] recibidos en la sala que aún no he confirmado como vistos."""
+        return [(r[0], r[1]) for r in self.conn.execute(
+            "SELECT mid, sender_id FROM room_messages WHERE room_id=? AND sender_id!=? AND seen=0", (room_id, me))]
+
+    def mark_room_seen(self, mids: list[str]) -> None:
+        self.conn.executemany("UPDATE room_messages SET seen=1 WHERE mid=?", [(m,) for m in mids])
+        self.conn.commit()
+
+    # confirmaciones (entregado / visto / descargado) por persona
+    def expect_receipts(self, mid: str, peers: list[str]) -> None:
+        """Destinatarios de un mensaje (para listar también a quien aún no lo recibió)."""
+        self.conn.executemany("INSERT OR IGNORE INTO receipts(mid, peer_id) VALUES(?, ?)", [(mid, p) for p in peers])
+        self.conn.commit()
+
+    def set_receipt(self, mid: str, peer_id: str, what: str, ts: float) -> bool:
+        """Anota la hora de delivered/read/downloaded (solo la primera vez). True si cambió."""
+        assert what in ("delivered", "read", "downloaded")
+        self.conn.execute("INSERT OR IGNORE INTO receipts(mid, peer_id) VALUES(?, ?)", (mid, peer_id))
+        cur = self.conn.execute(f"UPDATE receipts SET {what}=? WHERE mid=? AND peer_id=? AND {what} IS NULL",
+                                (ts, mid, peer_id))
+        if what != "delivered":  # visto o descargado implica entregado
+            self.conn.execute("UPDATE receipts SET delivered=? WHERE mid=? AND peer_id=? AND delivered IS NULL",
+                              (ts, mid, peer_id))
+        self.conn.commit()
+        return cur.rowcount == 1
+
+    def receipts(self, mid: str) -> list[dict]:
+        return [{"peer_id": r[0], "delivered": r[1], "read": r[2], "downloaded": r[3]} for r in self.conn.execute(
+            "SELECT peer_id, delivered, read, downloaded FROM receipts WHERE mid=? ORDER BY rowid", (mid,))]
+
+    def receipt_counts(self, mid: str) -> tuple[int, int, int]:
+        """(destinatarios, entregados, vistos)."""
+        r = self.conn.execute("SELECT COUNT(*), COUNT(delivered), COUNT(read) FROM receipts WHERE mid=?",
+                              (mid,)).fetchone()
+        return r[0], r[1], r[2]
+
+    def download_count(self, fid: str) -> int:
+        return self.conn.execute("SELECT COUNT(downloaded) FROM receipts WHERE mid=?", (fid,)).fetchone()[0]
 
     # reacciones
     def set_reaction(self, mid: str, peer_id: str, emoji: str, on: bool, ts: float | None = None) -> bool:

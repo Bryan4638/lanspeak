@@ -59,6 +59,9 @@ ROOM_OPS = "room_ops"  # {ops: [{raw, sig}]}
 PRESENCE = "presence"  # {room, udp, muted, deafened}
 ROOM_MSG = "room_msg"  # {room, mid, ct}   ct = cifrado con la clave de sala {text, name, reply?}
 ROOM_REACT = "room_react"  # {room, ct}   ct = cifrado {mid, emoji, on}
+ROOM_ACK = "room_ack"      # {room, mids, state: delivered|read}  solo al autor de esos mensajes
+ACK_DELAY = 0.4            # agrupa confirmaciones para no mandar una por mensaje
+MAX_ACK_MIDS = 500
 ROOM_KICK = "room_kick"  # {room}
 
 
@@ -338,10 +341,15 @@ class RoomsService:
         self.on_changed: list[Callable[[], None]] = []  # árbol o presencia
         self.on_message: list[Callable[[RoomMessage], None]] = []
         self.on_reaction: list[Callable[[str], None]] = []  # (mid)
+        self.on_receipt: list[Callable[[str], None]] = []   # (mid) cambió quién lo recibió/vio
+        self.send_read_receipts = True  # privacidad: avisar de que he visto los mensajes
+        self._acks: dict[tuple[str, str, str], set[str]] = {}  # (autor, sala, estado) -> mids
+        self._ack_task: asyncio.Task | None = None
         self.on_left: list[Callable[[str, str], None]] = []  # (room_id, motivo)
 
         for t, h in [(ROOM_OPS, self._rx_ops), (PRESENCE, self._rx_presence),
-                     (ROOM_MSG, self._rx_msg), (ROOM_KICK, self._rx_kick), (ROOM_REACT, self._rx_react)]:
+                     (ROOM_MSG, self._rx_msg), (ROOM_KICK, self._rx_kick), (ROOM_REACT, self._rx_react),
+                         (ROOM_ACK, self._rx_ack)]:
             peers.on_message(t, h)
         peers.on_update(self._peer_updated)
         peers.on_remove(self._peer_removed)
@@ -622,17 +630,69 @@ class RoomsService:
             body["reply"] = reply
         ct = bytes(SecretBox(self.my_key).encrypt(protocol.pack(body)))
         self.db.add_room_message(msg.mid, msg.room_id, msg.sender_id, msg.sender_name, text, msg.ts, reply=reply)
+        others = [pid for pid in self.members(self.my_room) if pid != self.identity.peer_id]
+        self.db.expect_receipts(msg.mid, others)
         self._emit_message(msg)
         payload = {"t": ROOM_MSG, "room": self.my_room, "mid": msg.mid, "ct": ct}
-        for pid in self.members(self.my_room):
-            if pid != self.identity.peer_id:
-                await self.peers.send(pid, payload)
+        for pid in others:
+            await self.peers.send(pid, payload)
         return msg
 
     def add_file_message(self, room_id: str, sender_id: str, sender_name: str, fid: str, name: str) -> None:
         msg = RoomMessage(fid, room_id, sender_id, sender_name, name, time.time(), fid)
         if self.db.add_room_message(fid, room_id, sender_id, sender_name, name, msg.ts, fid):
+            if sender_id == self.identity.peer_id:
+                self.db.expect_receipts(fid, [p for p in self.members(room_id) if p != sender_id])
+            else:
+                self._queue_ack(sender_id, room_id, "delivered", [fid])
             self._emit_message(msg)
+
+    # ------------------------------------------------- entregado / visto
+    def mark_read(self) -> int:
+        """La sala está a la vista: confirma como vistos los mensajes recibidos."""
+        if not self.my_room:
+            return 0
+        rows = self.db.unseen_room_messages(self.my_room, self.identity.peer_id)
+        if not rows:
+            return 0
+        self.db.mark_room_seen([mid for mid, _ in rows])
+        if self.send_read_receipts:
+            by: dict[str, list[str]] = {}
+            for mid, sender in rows:
+                by.setdefault(sender, []).append(mid)
+            for sender, mids in by.items():
+                self._queue_ack(sender, self.my_room, "read", mids)
+        return len(rows)
+
+    def _queue_ack(self, author: str, room_id: str, state: str, mids: list[str]) -> None:
+        self._acks.setdefault((author, room_id, state), set()).update(mids)
+        if self._ack_task is None or self._ack_task.done():
+            try:
+                self._ack_task = asyncio.ensure_future(self._flush_acks())
+            except RuntimeError:  # sin bucle (tests síncronos)
+                self._ack_task = None
+
+    async def _flush_acks(self) -> None:
+        await asyncio.sleep(ACK_DELAY)
+        acks, self._acks = self._acks, {}
+        for (author, room_id, state), mids in acks.items():
+            mids = sorted(mids)
+            for i in range(0, len(mids), MAX_ACK_MIDS):
+                await self.peers.send(author, {"t": ROOM_ACK, "room": room_id, "state": state,
+                                               "mids": mids[i:i + MAX_ACK_MIDS]})
+
+    def _rx_ack(self, peer_id: str, m: dict) -> None:
+        room, state, mids = m.get("room"), m.get("state"), m.get("mids")
+        if state not in ("delivered", "read") or not isinstance(mids, list) or not isinstance(room, str):
+            return
+        me, now = self.identity.peer_id, time.time()
+        for mid in mids[:MAX_ACK_MIDS]:
+            row = self.db.room_message(mid) if isinstance(mid, str) else None
+            if not row or row[1] != room or row[2] != me or peer_id == me:
+                continue  # solo confirmaciones de mis propios mensajes
+            if self.db.set_receipt(mid, peer_id, state, now):
+                for cb in self.on_receipt:
+                    cb(mid)
 
     def history(self, room_id: str, limit: int = 200) -> list[RoomMessage]:
         return [RoomMessage.from_row(row) for row in self.db.room_messages(room_id, limit)]
@@ -714,6 +774,7 @@ class RoomsService:
         reply = parse_reply(body.get("reply"))
         msg = RoomMessage(mid[:64], room, peer_id, name, text, time.time(), reply=reply)
         if text and self.db.add_room_message(msg.mid, room, peer_id, name, text, msg.ts, reply=reply):
+            self._queue_ack(peer_id, room, "delivered", [msg.mid])
             self._emit_message(msg)
 
     def _rx_react(self, peer_id: str, m: dict) -> None:

@@ -7,6 +7,7 @@ Item {
     required property string text
     required property bool outgoing
     required property string time
+    required property string receipt   // propios: sent | delivered | read
     required property string senderName
     required property string senderColor
     required property string day
@@ -130,13 +131,24 @@ Item {
             }
         }
         TapHandler { acceptedButtons: Qt.RightButton; onTapped: root.menuRequested() }
-        Text {
+        Row {
             id: meta
             anchors.right: parent.right; anchors.rightMargin: 10
             anchors.top: root.isFile ? root.card.bottom : body.bottom; anchors.topMargin: root.isFile ? 6 : 2
-            text: root.time
-            color: root.outgoing ? "#b0ffffff" : Theme.textFaint
-            font.pixelSize: 10
+            spacing: 4
+            Text {
+                text: root.time
+                color: root.outgoing ? "#b0ffffff" : Theme.textFaint
+                font.pixelSize: 10
+            }
+            Icon {
+                visible: root.outgoing && root.receipt !== ""
+                anchors.verticalCenter: parent.verticalCenter
+                // ✓ enviado · ✓✓ todos lo recibieron · ✓✓ (azul claro) todos lo vieron
+                name: root.receipt === "sent" ? "check" : "check-check"
+                color: root.receipt === "read" ? "#9BE7FF" : "#b0ffffff"
+                size: 13
+            }
         }
     }
 

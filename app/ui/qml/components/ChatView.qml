@@ -124,7 +124,7 @@ Item {
                 onQuoteClicked: (m) => list.jumpTo(m)
                 onMenuRequested: {
                     msgMenu.mid = mid; msgMenu.text = text; msgMenu.isFile = isFile
-                    msgMenu.author = outgoing ? "Tú" : app.currentName; msgMenu.anchor = bub
+                    msgMenu.author = outgoing ? "Tú" : app.currentName; msgMenu.anchor = bub; msgMenu.outgoing = outgoing
                     msgMenu.popup()
                 }
             }
@@ -270,6 +270,7 @@ Item {
         property string text: ""
         property string author: ""
         property bool isFile: false
+        property bool outgoing: false
         property Item anchor: null
         background: Rectangle { implicitWidth: 190; color: Theme.surfaceAlt; radius: Theme.radius; border.color: Theme.border }
         component MItem: MenuItem {
@@ -288,5 +289,8 @@ Item {
                  onTriggered: if (msgMenu.anchor) reactPopup.openFor(msgMenu.mid, msgMenu.anchor) }
         MItem { text: "Copiar texto"; glyph: "copy"; visible: !msgMenu.isFile; height: visible ? implicitHeight : 0
                  onTriggered: app.copyText(msgMenu.text) }
+        MItem { text: "Info"; glyph: "info"; visible: msgMenu.outgoing; height: visible ? implicitHeight : 0
+                 onTriggered: msgInfoPopup.openFor(msgMenu.mid, false) }
     }
+    MessageInfoPopup { id: msgInfoPopup; objectName: "msgInfoPopup" }
 }

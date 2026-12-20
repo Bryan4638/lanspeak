@@ -166,6 +166,8 @@ class FileService:
         for row in self.db.files():
             row["outgoing"] = bool(row["outgoing"])
             t = Transfer(**row)
+            if t.outgoing and t.room_id:
+                t.downloads = self.db.download_count(t.fid)
             if t.status == "paused" and self._part_age(t) > PAUSED_TTL:
                 self._remove_part(t)  # pausa abandonada
                 t.status, t.done = "cancelled", 0
@@ -513,9 +515,11 @@ class FileService:
         if not t or not t.outgoing:
             return
         if t.room_id:
-            t.downloads += 1
-            self._emit(t)
+            if self.db.set_receipt(t.fid, peer_id, "downloaded", time.time()):
+                t.downloads = self.db.download_count(t.fid)  # personas distintas
+                self._emit(t)
         elif t.peer_id == peer_id:
+            self.db.set_receipt(t.fid, peer_id, "downloaded", time.time())
             t.done = t.size
             self._set(t, "completed")
 

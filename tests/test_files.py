@@ -291,3 +291,15 @@ def test_abandoned_pause_is_cleaned(tmp_path):
     svc = FileService(PeerManager(Identity.generate(), "x"), db, tmp_path)
     assert svc.get("viejo").status == "cancelled" and not part.exists()
     assert svc.get("nuevo").status == "paused" and fresh.exists()
+
+
+async def test_room_downloads_count_distinct_people(ab, tmp_path):
+    from app.core.files import FILE_DONE
+    a, b = ab
+    a.files.room_members = lambda: ("sala", [a.id, b.id])
+    src = make_file(tmp_path, "mapa.zip", 1000)
+    t = await a.files.share_in_room(str(src))
+    for _ in range(3):  # avisos repetidos de la misma persona cuentan una vez
+        a.files._rx_done(b.id, {"t": FILE_DONE, "fid": t.fid})
+    assert t.downloads == 1
+    assert a.db.receipts(t.fid)[0]["downloaded"]

@@ -42,6 +42,28 @@ def last_seen_label(ts: float | None, now: float | None = None) -> str:
     return f"últ. vez el {when.day} {MONTHS[when.month - 1]}" + (f" {when.year}" if when.year != datetime.fromtimestamp(now).year else "")
 
 
+def when_label(ts: float | None, now: float | None = None) -> str:
+    """Hora de una confirmación: «18:20», «ayer 18:20», «3 dic 18:20»."""
+    if not ts:
+        return ""
+    when, today = datetime.fromtimestamp(ts), datetime.fromtimestamp(now or datetime.now().timestamp()).date()
+    hhmm = when.strftime("%H:%M")
+    days = (today - when.date()).days
+    if days == 0:
+        return hhmm
+    if days == 1:
+        return f"ayer {hhmm}"
+    return f"{when.day} {MONTHS[when.month - 1]}" + (f" {when.year}" if when.year != today.year else "") + f" {hhmm}"
+
+
+def receipt_state(counts: tuple[int, int, int]) -> str:
+    """(destinatarios, entregados, vistos) → sent | delivered | read (para los ticks de sala)."""
+    n, d, r = counts
+    if n == 0 or d < n:
+        return "sent"
+    return "read" if r >= n else "delivered"
+
+
 def group_reactions(rows: list[tuple[str, str]], me: str, name) -> list[dict]:
     """[(emoji, peer_id)] → chips: [{emoji, count, mine, names}] en orden de primera aparición."""
     out: dict[str, dict] = {}

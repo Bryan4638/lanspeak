@@ -89,6 +89,7 @@ class ChatService:
         self.on_status: list[Callable[[str, str, str], None]] = []  # (peer_id, mid, status)
         self.on_typing: list[Callable[[str], None]] = []
         self.on_reaction: list[Callable[[str, str], None]] = []  # (peer_id, mid)
+        self.send_read_receipts = True  # privacidad: avisar al otro de que lo he leído
 
         peers.on_message(protocol.CHAT, self._rx_chat)
         peers.on_message(protocol.CHAT_ACK, self._rx_ack)
@@ -131,7 +132,8 @@ class ChatService:
             return 0
         for mid in mids:
             self.db.set_message_status(mid, "read")
-        await self.peers.send(peer_id, {"t": protocol.CHAT_READ, "mids": mids})
+        if self.send_read_receipts:
+            await self.peers.send(peer_id, {"t": protocol.CHAT_READ, "mids": mids})
         return len(mids)
 
     async def react(self, peer_id: str, mid: str, emoji: str) -> bool:
@@ -191,16 +193,24 @@ class ChatService:
 
     def _rx_ack(self, peer_id: str, m: dict) -> None:
         mid = m.get("mid")
-        if isinstance(mid, str) and self.db.set_message_status(mid, "delivered", peer_id):
+        if not isinstance(mid, str):
+            return
+        if self.db.set_message_status(mid, "delivered", peer_id):
             self._emit_status(peer_id, mid, "delivered")
+        if self._is_mine_to(mid, peer_id):
+            self.db.set_receipt(mid, peer_id, "delivered", time.time())
 
     def _rx_read(self, peer_id: str, m: dict) -> None:
         mids = m.get("mids")
         if not isinstance(mids, list):
             return
         for mid in mids[:1000]:
-            if isinstance(mid, str) and self.db.set_message_status(mid, "read", peer_id):
+            if not isinstance(mid, str):
+                continue
+            if self.db.set_message_status(mid, "read", peer_id):
                 self._emit_status(peer_id, mid, "read")
+            if self._is_mine_to(mid, peer_id):
+                self.db.set_receipt(mid, peer_id, "read", time.time())
 
     def _rx_react(self, peer_id: str, m: dict) -> None:
         mid, emoji = m.get("mid"), m.get("emoji")
@@ -241,6 +251,10 @@ class ChatService:
     def _emit_message(self, msg: ChatMessage) -> None:
         for cb in self.on_message:
             cb(msg)
+
+    def _is_mine_to(self, mid: str, peer_id: str) -> bool:
+        row = self.db.message(mid)
+        return bool(row and row[1] == peer_id and row[2])
 
     def _emit_status(self, peer_id: str, mid: str, status: str) -> None:
         for cb in self.on_status:

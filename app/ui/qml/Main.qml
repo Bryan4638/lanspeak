@@ -16,6 +16,8 @@ ApplicationWindow {
 
     // Qué se ve a la derecha: "" (inicio) | "chat" (privado) | "room" (mi sala)
     property string view: ""
+    function markRoomRead() { if (win.active && win.view === "room" && rooms.myRoomId !== "") rooms.markRead() }
+    onViewChanged: Qt.callLater(markRoomRead)
     // Barra lateral plegada (solo iconos y avatares); se recuerda entre sesiones
     property bool sidebarCollapsed: app.uiSetting("sidebarCollapsed", "0") === "1"
     function toggleSidebar() {
@@ -71,7 +73,8 @@ ApplicationWindow {
         function onPasswordRequired(roomId, name) { passwordDialog.ask(roomId, name) }
         function onNotify(msg) { toast.show(msg) }
         function onRoomMessage(author, text, senderId) {
-            if (!(win.active && win.view === "room")) {
+            if (win.active && win.view === "room" && win.visible) rooms.markRead()
+            else {
                 sounds.message(senderId)
                 toast.show(author + ": " + (text.length > 60 ? text.substring(0, 60) + "…" : text), "message-square")
                 if (sounds.isMuted(senderId)) return
@@ -99,7 +102,7 @@ ApplicationWindow {
         }
     }
     onActiveChanged: {
-        if (active) { app.markCurrentRead(); notifier.refreshPermission() }
+        if (active) { app.markCurrentRead(); win.markRoomRead(); notifier.refreshPermission() }
         else if (!voice.globalPtt) voice.setPtt(false)  // si se pierde el foco con Ctrl pulsado
     }
 

@@ -14,7 +14,7 @@ from app.core.chat import ChatMessage
 from app.core import autostart
 from app.core.node import Node
 from app.core.peers import PeerState
-from app.ui.bridges.messages_model import MessagesModel, last_seen_label
+from app.ui.bridges.messages_model import MessagesModel, last_seen_label, when_label
 from app.ui.bridges.peers_model import PeersModel, avatar_color, display_status
 
 TYPING_VISIBLE_MS = 4000
@@ -213,6 +213,60 @@ class AppBridge(QObject):
         if autostart.supported():
             autostart.set_enabled(on)
             self.autostartChanged.emit()
+
+    # ---- Privacidad: confirmaciones de lectura
+    readReceiptsChanged = Signal()
+
+    @Property(bool, notify=readReceiptsChanged)
+    def readReceipts(self) -> bool:
+        return self._node.chat.send_read_receipts
+
+    @Slot(bool)
+    def setReadReceipts(self, on: bool) -> None:
+        self._node.set_read_receipts(on)
+        self.readReceiptsChanged.emit()
+
+    # ---- Info de un mensaje propio: entregado / visto / descargado por persona
+    @Slot(str, bool, result="QVariantMap")
+    def messageInfo(self, mid: str, room: bool) -> dict:
+        db, me = self._node.db, self._node.identity.peer_id
+        if room:
+            row = db.room_message(mid)
+            if not row or row[2] != me:
+                return {}
+            ts, fid = row[5], row[6]
+        else:
+            row = db.message(mid)
+            if not row or not row[2]:
+                return {}
+            ts, fid = row[4], row[6]
+        names = {}
+        if room:  # nombre con el que cada uno firmó en la sala
+            for r in db.room_messages(row[1], 500):
+                names[r[2]] = r[3]
+        receipts = {r["peer_id"]: r for r in db.receipts(mid)}
+        if fid and fid != mid:
+            for r in db.receipts(fid):
+                receipts.setdefault(r["peer_id"], {"peer_id": r["peer_id"], "delivered": None, "read": None})
+                receipts[r["peer_id"]]["downloaded"] = r["downloaded"]
+        if not room and row[1] not in receipts:  # mensajes antiguos: solo el estado, sin hora
+            receipts[row[1]] = {"peer_id": row[1], "delivered": None, "read": None, "downloaded": None,
+                                "legacy": row[5]}
+        people = []
+        for pid, r in receipts.items():
+            p = self._node.peers.peers.get(pid)
+            legacy = r.get("legacy", "")
+            people.append({
+                "peerId": pid, "name": p.name if p else names.get(pid, pid[:8]), "color": avatar_color(pid),
+                "delivered": when_label(r.get("delivered")) or ("sí" if legacy in ("delivered", "read") else ""),
+                "read": when_label(r.get("read")) or ("sí" if legacy == "read" else ""),
+                "downloaded": when_label(r.get("downloaded")),
+                "_order": (0 if r.get("read") or legacy == "read" else 1 if r.get("delivered") else 2,
+                           -(r.get("read") or r.get("delivered") or 0)),
+            })
+        people.sort(key=lambda x: x.pop("_order"))
+        return {"sent": when_label(ts), "isFile": bool(fid), "room": room, "people": people,
+                "readReceipts": self._node.chat.send_read_receipts}
 
     # ---- Segundo plano: cerrar la ventana no cierra LanSpeak
     quitRequested = Signal()        # salir de verdad (menú, bandeja, Cmd+Q)
