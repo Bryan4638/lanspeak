@@ -17,89 +17,119 @@ Item {
         anchors.fill: parent
         spacing: 0
 
-        // ---------------------------------------------------------- cabecera
+        // ------------------------- cabecera + participantes (una sola barra)
         Rectangle {
             Layout.fillWidth: true
-            Layout.preferredHeight: 64
-            color: Theme.bg
-
-            Column {
-                anchors.left: parent.left; anchors.leftMargin: 20
-                anchors.right: actions.left; anchors.rightMargin: 12
-                anchors.verticalCenter: parent.verticalCenter
-                spacing: 2
-                Row {
-                    width: parent.width
-                    spacing: 8
-                    Icon {
-                        name: rooms.myRoomLocked ? "lock" : "volume-2"
-                        size: 18; color: Theme.accent
-                        anchors.verticalCenter: parent.verticalCenter
-                    }
-                    Text {
-                        width: Math.min(implicitWidth, parent.width - 26)
-                        elide: Text.ElideRight
-                        text: rooms.myRoomName
-                        color: Theme.text
-                        font.pixelSize: 16; font.weight: Font.DemiBold
-                    }
-                }
-                Row {
-                    width: parent.width
-                    spacing: 6
-                    clip: true
-                    Text {
-                        text: (rooms.myRoomTopic !== "" ? rooms.myRoomTopic + "  ·  " : "")
-                              + rooms.myRoomMembers.length + (rooms.myRoomMembers.length === 1 ? " persona" : " personas") + "  ·"
-                        color: Theme.textMuted; font.pixelSize: 12
-                    }
-                    Icon { name: "shield-check"; size: 13; color: Theme.online; anchors.verticalCenter: parent.verticalCenter }
-                    Text { text: "cifrado"; color: Theme.textMuted; font.pixelSize: 12 }
-                    Text { visible: rooms.voiceMode === "supernode" || rooms.voiceMode === "relay"; text: "·"; color: Theme.textMuted; font.pixelSize: 12 }
-                    Icon {
-                        visible: rooms.voiceMode === "supernode" || rooms.voiceMode === "relay"
-                        name: "radio-tower"; size: 13; color: Theme.accent
-                        anchors.verticalCenter: parent.verticalCenter
-                    }
-                    Text {
-                        visible: rooms.voiceMode === "supernode" || rooms.voiceMode === "relay"
-                        text: rooms.voiceMode === "supernode" ? "tu equipo mezcla la voz de la sala" : "voz mezclada por " + rooms.supernodeName
-                        color: Theme.textMuted; font.pixelSize: 12
-                    }
-                }
-            }
-            Row {
-                id: actions
-                anchors.right: parent.right; anchors.rightMargin: 16
-                anchors.verticalCenter: parent.verticalCenter
-                spacing: 8
-                IconButton {
-                    visible: rooms.myRole === "owner" || rooms.myRole === "admin"
-                    icon_: "pencil"; text: ""; implicitWidth: 40; tip: "Editar sala"
-                    onClicked: view.editRequested(rooms.myRoomId)
-                }
-                IconButton { icon_: "shrink"; text: ""; implicitWidth: 40; tip: "Modo compacto: ventana pequeña siempre encima"
-                             onClicked: win.enterCompact(true) }
-                IconButton { icon_: "log-out"; text: "Salir"; onClicked: rooms.leave() }
-            }
-            Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Theme.border }
-        }
-
-        // -------------------------------------------------- participantes
-        Rectangle {
-            Layout.fillWidth: true
-            Layout.preferredHeight: participants.height + 28
+            Layout.preferredHeight: 64 + participants.height + 16
             gradient: Gradient {
-                GradientStop { position: 0; color: "#17142B" }
-                GradientStop { position: 1; color: Theme.bg }
+                GradientStop { position: 0; color: Theme.bg }
+                GradientStop { position: 0.35; color: "#15132A" }
+                GradientStop { position: 1; color: "#100F1C" }
             }
 
+            Item {
+                id: topRow
+                width: parent.width; height: 64
+
+                Column {
+                    anchors.left: parent.left; anchors.leftMargin: 20
+                    anchors.right: topButtons.left; anchors.rightMargin: 12
+                    anchors.verticalCenter: parent.verticalCenter
+                    spacing: 2
+                    Row {
+                        width: parent.width
+                        spacing: 8
+                        Icon {
+                            name: rooms.myRoomLocked ? "lock" : "volume-2"
+                            size: 18; color: Theme.accent
+                            anchors.verticalCenter: parent.verticalCenter
+                        }
+                        Text {
+                            width: Math.min(implicitWidth, parent.width - 26)
+                            elide: Text.ElideRight
+                            text: rooms.myRoomName
+                            color: Theme.text
+                            font.pixelSize: 16; font.weight: Font.DemiBold
+                        }
+                    }
+                    Row {
+                        width: parent.width
+                        spacing: 6
+                        clip: true
+                        Text {
+                            text: (rooms.myRoomTopic !== "" ? rooms.myRoomTopic + "  ·  " : "")
+                                  + rooms.myRoomMembers.length + (rooms.myRoomMembers.length === 1 ? " persona" : " personas") + "  ·"
+                            color: Theme.textMuted; font.pixelSize: 12
+                        }
+                        Icon { name: "shield-check"; size: 13; color: Theme.online; anchors.verticalCenter: parent.verticalCenter }
+                        Text { text: "cifrado"; color: Theme.textMuted; font.pixelSize: 12 }
+                        Text { visible: rooms.voiceMode === "supernode" || rooms.voiceMode === "relay"; text: "·"; color: Theme.textMuted; font.pixelSize: 12 }
+                        Icon {
+                            visible: rooms.voiceMode === "supernode" || rooms.voiceMode === "relay"
+                            name: "radio-tower"; size: 13; color: Theme.accent
+                            anchors.verticalCenter: parent.verticalCenter
+                        }
+                        Text {
+                            visible: rooms.voiceMode === "supernode" || rooms.voiceMode === "relay"
+                            text: rooms.voiceMode === "supernode" ? "tu equipo mezcla la voz de la sala" : "voz mezclada por " + rooms.supernodeName
+                            color: Theme.textMuted; font.pixelSize: 12
+                        }
+                    }
+                }
+
+                Row {
+                    id: topButtons
+                    anchors.right: parent.right; anchors.rightMargin: 16
+                    anchors.verticalCenter: parent.verticalCenter
+                    spacing: 8
+                    RoundIcon {
+                        size: 40
+                        glyph: video.myVideo === "camera" ? "video" : "video-off"; lit: video.myVideo === "camera"
+                        enabled: video.myVideo !== "" || video.slotsFree > 0
+                        tip: video.myVideo === "camera" ? "Apagar cámara (Ctrl+Shift+V)"
+                             : video.slotsFree > 0 ? "Encender cámara · quedan " + video.slotsFree + " de " + video.maxVideos + " huecos de video"
+                             : "La sala ya tiene " + video.maxVideos + " videos activos"
+                        onClicked: video.toggleCamera()
+                    }
+                    RoundIcon {
+                        size: 40
+                        glyph: "monitor-up"; lit: video.myVideo === "screen"
+                        enabled: video.myVideo !== "" || video.slotsFree > 0
+                        tip: video.myVideo === "screen" ? "Dejar de compartir pantalla"
+                             : video.slotsFree > 0 ? "Compartir pantalla con la sala" : "La sala ya tiene " + video.maxVideos + " videos activos"
+                        onClicked: video.toggleScreen()
+                    }
+                    RoundIcon {
+                        size: 40
+                        glyph: voice.muted ? "mic-off" : "mic"; active: voice.muted
+                        tip: voice.muted ? "Activar micrófono (Ctrl+Shift+M)" : "Silenciar (Ctrl+Shift+M)"
+                        onClicked: voice.toggleMute()
+                    }
+                    RoundIcon {
+                        size: 40
+                        glyph: voice.deafened ? "headphone-off" : "headphones"; active: voice.deafened
+                        tip: "Ensordecer (Ctrl+Shift+D)"
+                        onClicked: voice.toggleDeafen()
+                    }
+                    Rectangle { width: 1; height: 26; color: Theme.border; anchors.verticalCenter: parent.verticalCenter }
+                    IconButton {
+                        visible: rooms.myRole === "owner" || rooms.myRole === "admin"
+                        icon_: "pencil"; text: ""; implicitWidth: 40; tip: "Editar sala"
+                        onClicked: view.editRequested(rooms.myRoomId)
+                    }
+                    IconButton { icon_: "shrink"; text: ""; implicitWidth: 40; tip: "Modo compacto: ventana pequeña siempre encima"
+                                 onClicked: win.enterCompact(true) }
+                    IconButton { icon_: "log-out"; text: "Salir"; onClicked: rooms.leave() }
+                }
+            }
+
+            // Participantes
             Flow {
                 id: participants
-                anchors.left: parent.left; anchors.right: controls.left
-                anchors.margins: 16
-                anchors.verticalCenter: parent.verticalCenter
-                spacing: 14
+                anchors.left: parent.left; anchors.leftMargin: 16
+                anchors.right: parent.right; anchors.rightMargin: 16
+                anchors.top: topRow.bottom
+                spacing: 10
 
                 Repeater {
                     model: rooms.myRoomMembers
@@ -139,37 +169,6 @@ Item {
                             color: Theme.text; font.pixelSize: 12
                         }
                     }
-                }
-            }
-            Row {
-                id: controls
-                anchors.right: parent.right; anchors.rightMargin: 16
-                anchors.verticalCenter: parent.verticalCenter
-                spacing: 10
-                RoundIcon {
-                    glyph: video.myVideo === "camera" ? "video" : "video-off"; lit: video.myVideo === "camera"
-                    enabled: video.myVideo !== "" || video.slotsFree > 0
-                    tip: video.myVideo === "camera" ? "Apagar cámara (Ctrl+Shift+V)"
-                         : video.slotsFree > 0 ? "Encender cámara · quedan " + video.slotsFree + " de " + video.maxVideos + " huecos de video"
-                         : "La sala ya tiene " + video.maxVideos + " videos activos"
-                    onClicked: video.toggleCamera()
-                }
-                RoundIcon {
-                    glyph: "monitor-up"; lit: video.myVideo === "screen"
-                    enabled: video.myVideo !== "" || video.slotsFree > 0
-                    tip: video.myVideo === "screen" ? "Dejar de compartir pantalla"
-                         : video.slotsFree > 0 ? "Compartir pantalla con la sala" : "La sala ya tiene " + video.maxVideos + " videos activos"
-                    onClicked: video.toggleScreen()
-                }
-                RoundIcon {
-                    glyph: voice.muted ? "mic-off" : "mic"; active: voice.muted
-                    tip: voice.muted ? "Activar micrófono (Ctrl+Shift+M)" : "Silenciar (Ctrl+Shift+M)"
-                    onClicked: voice.toggleMute()
-                }
-                RoundIcon {
-                    glyph: voice.deafened ? "headphone-off" : "headphones"; active: voice.deafened
-                    tip: "Ensordecer (Ctrl+Shift+D)"
-                    onClicked: voice.toggleDeafen()
                 }
             }
             Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Theme.border }

@@ -165,7 +165,10 @@ FocusScope {
             focus: true  // pasa el foco del FocusScope al TextArea
             anchors.left: attachBtn.right; anchors.leftMargin: 0
             anchors.right: emojiBtn.left; anchors.rightMargin: 2
-            anchors.top: parent.top; anchors.bottom: parent.bottom
+            // Centrado con la altura del texto (crece con varias líneas hasta llenar la caja),
+            // para que quede a la altura de los botones de adjuntar, emoji y enviar
+            anchors.verticalCenter: parent.verticalCenter
+            height: Math.min(parent.height, area.implicitHeight)
 
             TextArea {
                 id: area
