@@ -191,6 +191,26 @@ Iconos de la interfaz: [Lucide](https://lucide.dev) (licencia ISC, en
   `notify-send` en Linux). En «Ocupado» solo avisan las llamadas y los toques.
   Diagnóstico: `LanSpeak --notify-test`.
 
+## Mensajes, avatares y uso diario
+
+- **Responder y reaccionar** a mensajes (privados y de sala), con selector de
+  emojis en la barra de escritura. Pegar archivos o capturas con Ctrl/Cmd+V.
+- **Mensajes de voz**: mantén pulsado el micrófono de la barra (o púlsalo una
+  vez). Opus en `.ogg`, onda, y velocidad 1× / 1,5× / 2×.
+- **Info de un mensaje propio**: quién lo recibió, quién lo vio y quién
+  descargó el archivo, con la hora. Las confirmaciones de lectura se pueden
+  desactivar (Ajustes › Privacidad).
+- **Avatares**: inicial, emoji o icono sobre un color, o una foto (se envía una
+  vez por su hash y se guarda en caché).
+- **Modo compacto** en llamada o sala: ventana pequeña siempre encima con quién
+  habla y los controles de voz; sale sola al minimizar durante una llamada.
+- **Vídeos mientras se descargan**: «Reproducir» abre el vídeo en VLC (o el
+  navegador) a través de un servidor local con rangos; el índice de los MP4 se
+  pide primero aunque esté al final.
+- Seguir en segundo plano al cerrar la ventana, abrir al iniciar sesión, barra
+  lateral plegable, «últ. vez» de los colegas, pausar y reanudar descargas y
+  vídeo en una ventana aparte.
+
 ## Actualizaciones
 
 La app avisa sola cuando hay una versión nueva (al abrirse y cada 6 h, o con
@@ -244,3 +264,4 @@ uv run python packaging/release_manifest.py add v0.11.0 dist/LanSpeak-0.11.0-mac
 | 8. Calidad de audio (ruido, eco, atajos globales) | ✅ |
 | 9. Empaquetado (instaladores, iconos) | ✅ |
 | 10. Actualizaciones (GitHub + red local, firmadas) | ✅ |
+| 11. Mensajes de voz, reacciones, avatares, modo compacto, confirmaciones, vídeo en streaming | ✅ |
