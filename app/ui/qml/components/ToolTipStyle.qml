@@ -63,8 +63,13 @@ Item {
 
     Component.onCompleted: {
         const t = ToolTip.toolTip
-        t.background = bgC.createObject(st)
-        t.contentItem = textC.createObject(st, { tip: t })
+        t.background = bgC.createObject(st)  // Qt lo mete dentro del tooltip
+        // El contenido, en cambio, Qt solo lo recoloca si no tiene padre: lo movemos a mano
+        // dentro del tooltip (si se quedara en `st`, que está oculto, el texto no se vería).
+        // El padre QObject sigue siendo `st`, así el recolector de JS no lo borra.
+        const text = textC.createObject(st, { tip: t })
+        t.contentItem = text
+        text.parent = t.background.parent
         t.leftPadding = 10; t.rightPadding = 10; t.topPadding = 6; t.bottomPadding = 7
         t.margins = 8
         t.enter = enterC.createObject(t)
