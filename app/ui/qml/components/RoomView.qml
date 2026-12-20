@@ -78,6 +78,8 @@ Item {
                     icon_: "pencil"; text: ""; implicitWidth: 40; tip: "Editar sala"
                     onClicked: view.editRequested(rooms.myRoomId)
                 }
+                IconButton { icon_: "shrink"; text: ""; implicitWidth: 40; tip: "Modo compacto: ventana pequeña siempre encima"
+                             onClicked: win.enterCompact(true) }
                 IconButton { icon_: "log-out"; text: "Salir"; onClicked: rooms.leave() }
             }
             Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Theme.border }
@@ -308,6 +310,7 @@ Item {
                     onSubmitted: (text, replyMid) => rooms.sendMessage(text, replyMid)
                     onAttachRequested: roomPicker.open()
                     onFilesPasted: (urls) => { for (const u of urls) files.shareInRoom(u) }
+                    onVoiceRecorded: (url) => files.shareVoiceInRoom(url)
                 }
             }
         }

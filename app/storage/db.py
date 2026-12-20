@@ -88,6 +88,9 @@ class Database:
             cols = {r[1] for r in self.conn.execute(f"PRAGMA table_info({table})")}
             if "reply" not in cols:
                 self.conn.execute(f"ALTER TABLE {table} ADD COLUMN reply TEXT")
+        cols = {r[1] for r in self.conn.execute("PRAGMA table_info(files)")}
+        if "kind" not in cols:  # "" = archivo normal · "voice" = mensaje de voz
+            self.conn.execute("ALTER TABLE files ADD COLUMN kind TEXT NOT NULL DEFAULT ''")
         cols = {r[1] for r in self.conn.execute("PRAGMA table_info(messages)")}
         if "kind" not in cols:  # "" = texto/archivo · "poke" = toque
             self.conn.execute("ALTER TABLE messages ADD COLUMN kind TEXT NOT NULL DEFAULT ''")
@@ -223,7 +226,7 @@ class Database:
 
     # archivos
     FILE_COLS = ("fid", "peer_id", "room_id", "outgoing", "name", "size", "path", "status", "done",
-                 "token", "key", "port", "sha256", "ts", "error")
+                 "token", "key", "port", "sha256", "ts", "error", "kind")
 
     def save_file(self, row: dict) -> None:
         cols = ", ".join(self.FILE_COLS)

@@ -22,6 +22,25 @@ FocusScope {
     signal submitted(string text, string replyMid)
     signal attachRequested()
     signal filesPasted(var urls)      // Ctrl/Cmd+V con archivos o una captura, tras confirmar
+    signal voiceRecorded(string url)  // mensaje de voz listo para enviar
+
+    // Mensajes de voz: mantener pulsado = grabar y soltar para enviar (fuera = cancelar);
+    // un toque corto deja grabando con botones Papelera / Enviar.
+    property bool recOwner: false     // esta barra empezó la grabación en curso
+    property bool recHolding: false
+    readonly property bool recording: voicemsg.recording && recOwner
+    readonly property bool showMic: area.text.trim().length === 0 && mi.attachEnabled && !recording
+    function fmtTime(s) { s = Math.floor(s); return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0") }
+    function finishVoice(send) {
+        recHolding = false
+        if (!send) recOwner = false
+        voicemsg.finishRecording(send)
+    }
+    Connections {
+        target: voicemsg
+        function onRecorded(url) { if (mi.recOwner) { mi.recOwner = false; mi.voiceRecorded(url) } }
+        function onError(msg) { if (!voicemsg.recording) mi.recOwner = false }
+    }
     signal typing()
 
     implicitHeight: Math.min(160, area.implicitHeight + 32) + (replyBar.visible ? replyBar.height + 4 : 0)
@@ -92,7 +111,57 @@ FocusScope {
             ToolTip.text: mi.attachTip
         }
 
+        // Grabando: punto rojo, tiempo, nivel y botones
+        Row {
+            id: recRow
+            visible: mi.recording
+            anchors.left: attachBtn.right; anchors.leftMargin: 4
+            anchors.right: micBtn.left; anchors.rightMargin: 6
+            anchors.verticalCenter: parent.verticalCenter
+            spacing: 10
+            Rectangle {
+                width: 10; height: 10; radius: 5; color: Theme.busy
+                anchors.verticalCenter: parent.verticalCenter
+                SequentialAnimation on opacity {
+                    running: mi.recording; loops: Animation.Infinite
+                    NumberAnimation { to: 0.25; duration: 600 }
+                    NumberAnimation { to: 1; duration: 600 }
+                }
+            }
+            Text {
+                text: mi.fmtTime(voicemsg.elapsed)
+                color: Theme.text; font.pixelSize: 14; font.features: { "tnum": 1 }
+                anchors.verticalCenter: parent.verticalCenter
+            }
+            Rectangle {  // nivel del micrófono
+                width: 70; height: 6; radius: 3; color: Theme.surfaceAlt
+                anchors.verticalCenter: parent.verticalCenter
+                Rectangle { width: parent.width * Math.min(1, voicemsg.level); height: parent.height; radius: 3; color: Theme.online
+                            Behavior on width { NumberAnimation { duration: 90 } } }
+            }
+            Text {
+                width: recRow.width - 10 - 50 - 70 - 3 * 10 - 40
+                text: mi.recHolding ? (micMa.containsMouse ? "Suelta para enviar · aparta el ratón para cancelar" : "Suelta para cancelar")
+                      : "Grabando… pulsa enviar cuando acabes"
+                color: mi.recHolding && !micMa.containsMouse ? Theme.busy : Theme.textFaint
+                font.pixelSize: 12; elide: Text.ElideRight
+                anchors.verticalCenter: parent.verticalCenter
+            }
+            RoundButton {
+                visible: !mi.recHolding
+                width: 32; height: 32
+                focusPolicy: Qt.NoFocus
+                anchors.verticalCenter: parent.verticalCenter
+                onClicked: mi.finishVoice(false)
+                background: Rectangle { radius: 16; color: parent.hovered ? Theme.surfaceHover : "transparent" }
+                contentItem: Item { Icon { anchors.centerIn: parent; name: "trash-2"; size: 16; color: Theme.busy } }
+                ToolTip.visible: hovered
+                ToolTip.text: "Descartar"
+            }
+        }
+
         ScrollView {
+            visible: !mi.recording
             focus: true  // pasa el foco del FocusScope al TextArea
             anchors.left: attachBtn.right; anchors.leftMargin: 0
             anchors.right: emojiBtn.left; anchors.rightMargin: 2
@@ -214,7 +283,8 @@ FocusScope {
         // Emojis
         RoundButton {
             id: emojiBtn
-            anchors.right: sendBtn.left; anchors.rightMargin: 2
+            visible: !mi.recording
+            anchors.right: micBtn.visible ? micBtn.left : sendBtn.left; anchors.rightMargin: 2
             anchors.verticalCenter: parent.verticalCenter
             width: 34; height: 34
             focusPolicy: Qt.NoFocus
@@ -241,8 +311,48 @@ FocusScope {
             onClosed: area.forceActiveFocus()
         }
 
+        // Micrófono (sin texto): grabar mensaje de voz
+        Rectangle {
+            id: micBtn
+            visible: mi.showMic || mi.recording
+            anchors.right: parent.right; anchors.rightMargin: 6
+            anchors.verticalCenter: parent.verticalCenter
+            width: 34; height: 34; radius: 17
+            z: 2
+            color: mi.recording ? (mi.recHolding ? Theme.busy : Theme.accent) : micMa.containsMouse ? Theme.surfaceHover : "transparent"
+            scale: mi.recHolding ? 1.25 : 1
+            Behavior on scale { NumberAnimation { duration: 120 } }
+            Icon {
+                anchors.centerIn: parent
+                name: mi.recording && !mi.recHolding ? "send-horizontal" : "mic"
+                size: 17
+                color: mi.recording ? "white" : micMa.containsMouse ? Theme.text : Theme.textMuted
+            }
+            MouseArea {
+                id: micMa
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                property double t0: 0
+                onPressed: {
+                    if (mi.recording) return          // modo toque: este botón envía
+                    if (voicemsg.startRecording()) { mi.recOwner = true; mi.recHolding = true; t0 = Date.now() }
+                }
+                onReleased: {
+                    if (!mi.recHolding) { if (mi.recording) mi.finishVoice(true); return }
+                    if (!containsMouse) mi.finishVoice(false)                       // soltó fuera: cancelar
+                    else if (Date.now() - t0 > 450) mi.finishVoice(true)           // mantuvo pulsado: enviar
+                    else mi.recHolding = false                                      // toque corto: sigue grabando
+                }
+            }
+            ToolTip.visible: micMa.containsMouse && !mi.recording
+            ToolTip.delay: 500
+            ToolTip.text: "Mantén pulsado para grabar un mensaje de voz (o pulsa una vez)"
+        }
+
         RoundButton {
             id: sendBtn
+            visible: !micBtn.visible
             anchors.right: parent.right; anchors.rightMargin: 6
             anchors.verticalCenter: parent.verticalCenter
             width: 34; height: 34

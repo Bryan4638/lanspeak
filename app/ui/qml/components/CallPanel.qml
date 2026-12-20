@@ -169,6 +169,12 @@ Rectangle {
                 onClicked: panel.expanded = !panel.expanded
             }
             RoundIcon {
+                visible: voice.callState === "active"
+                glyph: "shrink"
+                tip: "Modo compacto: ventana pequeña siempre encima"
+                onClicked: win.enterCompact(true)
+            }
+            RoundIcon {
                 glyph: "phone-off"; danger: true; size: 52
                 tip: "Colgar"
                 onClicked: voice.hangup()

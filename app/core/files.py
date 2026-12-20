@@ -64,6 +64,7 @@ def open_chunk(key: bytes, index: int, frame: bytes) -> bytes:
     return sodium.crypto_aead_xchacha20poly1305_ietf_decrypt(frame[24:], struct.pack(">Q", index), frame[:24], key)
 PROGRESS_INTERVAL = 0.2
 AUTO_ACCEPT_IMAGES = 10 * 1024 * 1024  # imágenes pequeñas se aceptan solas (vista previa)
+AUTO_ACCEPT_VOICE = 2 * 1024 * 1024    # mensajes de voz: se descargan solos
 PAUSED_TTL = 7 * 24 * 3600  # s: los .part en pausa se borran pasada una semana
 IMAGE_EXT = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"}
 
@@ -91,6 +92,7 @@ class Transfer:
     sha256: str | None = None
     ts: float = field(default_factory=time.time)
     error: str | None = None
+    kind: str = ""  # "" archivo · "voice" mensaje de voz (.ogg Opus)
     # en memoria
     speed: float = 0.0  # bytes/s
     downloads: int = 0  # salientes de sala: cuántos lo han descargado
@@ -192,14 +194,14 @@ class FileService:
         return self.transfers.get(fid)
 
     # ============================================================ enviar
-    def _new_outgoing(self, path: str, peer_id: str, room_id: str | None) -> Transfer:
+    def _new_outgoing(self, path: str, peer_id: str, room_id: str | None, kind: str = "") -> Transfer:
         p = Path(path)
         if not p.is_file():
             raise FileNotFoundError(path)
         t = Transfer(fid=uuid.uuid4().hex, peer_id=peer_id, room_id=room_id, outgoing=True,
                      name=safe_name(p.name), size=p.stat().st_size, path=str(p.resolve()),
                      status="shared" if room_id else "offered", token=os.urandom(32), key=os.urandom(32),
-                     port=self.peers.port)
+                     port=self.peers.port, kind=kind)
         self.transfers[t.fid] = t
         self._save(t)
         # SHA-256 en segundo plano (se necesita al terminar cada envío)
@@ -207,22 +209,25 @@ class FileService:
         return t
 
     def _offer_msg(self, t: Transfer, receiver: str) -> dict:
-        return {"t": FILE_OFFER, "fid": t.fid, "name": t.name, "size": t.size, "port": t.port,
-                "token": receiver_token(t.token, receiver), "key": t.key, "room": t.room_id}
+        msg = {"t": FILE_OFFER, "fid": t.fid, "name": t.name, "size": t.size, "port": t.port,
+               "token": receiver_token(t.token, receiver), "key": t.key, "room": t.room_id}
+        if t.kind:
+            msg["kind"] = t.kind
+        return msg
 
-    async def send_file(self, peer_id: str, path: str) -> Transfer:
-        t = self._new_outgoing(path, peer_id, None)
+    async def send_file(self, peer_id: str, path: str, kind: str = "") -> Transfer:
+        t = self._new_outgoing(path, peer_id, None, kind)
         self.add_chat_message(peer_id, t.fid, t.name, True)
         if not await self.peers.send(peer_id, self._offer_msg(t, peer_id)):
             self._set(t, "failed", "El colega no está conectado")
         self._emit(t)
         return t
 
-    async def share_in_room(self, path: str) -> Transfer | None:
+    async def share_in_room(self, path: str, kind: str = "") -> Transfer | None:
         room_id, members = self.room_members()
         if not room_id:
             return None
-        t = self._new_outgoing(path, "", room_id)
+        t = self._new_outgoing(path, "", room_id, kind)
         self.add_room_message(room_id, self.peers.identity.peer_id, self.peers.name, t.fid, t.name)
         for pid in members:
             if pid != self.peers.identity.peer_id:
@@ -276,15 +281,17 @@ class FileService:
         if fid in self.transfers:
             return
         room = m.get("room") if isinstance(m.get("room"), str) else None
-        t = Transfer(fid=fid, peer_id=peer_id, room_id=room, outgoing=False, name=safe_name(m.get("name", "")),
-                     size=size, path="", status="offered", token=token, key=key, port=port)
+        name = safe_name(m.get("name", ""))
+        kind = "voice" if m.get("kind") == "voice" and name.lower().endswith(".ogg") else ""
+        t = Transfer(fid=fid, peer_id=peer_id, room_id=room, outgoing=False, name=name,
+                     size=size, path="", status="offered", token=token, key=key, port=port, kind=kind)
         self.transfers[fid] = t
         self._save(t)
         if room:
             self.add_room_message(room, peer_id, self.peer_name(peer_id), fid, t.name)
         else:
             self.add_chat_message(peer_id, fid, t.name, False)
-        if t.is_image and t.size <= AUTO_ACCEPT_IMAGES:
+        if (t.is_image and t.size <= AUTO_ACCEPT_IMAGES) or (t.kind == "voice" and t.size <= AUTO_ACCEPT_VOICE):
             self.accept(fid)
         self._emit(t)
 

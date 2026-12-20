@@ -284,6 +284,13 @@ Popup {
                     checked: app.closeToBackground
                     onToggled: (on) => app.setCloseToBackground(on)
                 }
+                Toggle {
+                    title: "Modo compacto al minimizar en llamada"
+                    detail: "Al minimizar LanSpeak durante una llamada o en una sala aparece una ventana pequeña con quién habla y los controles de voz."
+                    property bool on_: app.uiSetting("compactOnMinimize", "1") === "1"
+                    checked: on_
+                    onToggled: (on) => { app.setUiSetting("compactOnMinimize", on ? "1" : "0"); on_ = on }
+                }
 
                 Label_ { text: "ACTUALIZACIONES"; Layout.topMargin: 6 }
                 RowLayout {

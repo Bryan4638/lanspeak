@@ -21,6 +21,9 @@ Item {
     required property string fileUrl
     required property int fileDownloads
     required property string fileExt
+    required property string fileKind
+    readonly property bool isVoice: fileKind === "voice"
+    readonly property Item card: isVoice ? voiceCard : fileCard
     required property string mid
     required property var reply
     required property var reactions
@@ -54,12 +57,12 @@ Item {
         anchors.right: root.outgoing ? parent.right : undefined
         anchors.left: root.outgoing ? undefined : parent.left
         anchors.rightMargin: 20; anchors.leftMargin: 20
-        width: root.isFile ? fileCard.width + 24
+        width: root.isFile ? root.card.width + 24
                : Math.min(root.maxBubbleWidth, Math.max(measure.implicitWidth + 2, meta.implicitWidth + 4,
                                                         root.showName ? author.implicitWidth : 0,
                                                         root.hasReply ? quote.implicitWidth : 0) + 24)
         height: (root.showName ? author.height + 2 : 0) + (root.hasReply ? quote.height + 6 : 0)
-                + (root.isFile ? fileCard.implicitHeight + 4 : body.height) + meta.height + 16
+                + (root.isFile ? root.card.implicitHeight + 4 : body.height) + meta.height + 16
         radius: 14
         color: root.outgoing ? Theme.accent : Theme.surfaceAlt
         border.width: root.outgoing ? 0 : 1
@@ -89,12 +92,19 @@ Item {
 
         FileCard {
             id: fileCard
-            visible: root.isFile
+            visible: root.isFile && !root.isVoice
             x: 12; y: bubble.contentTop + 2
             width: Math.min(300, root.maxBubbleWidth - 24)
             fid: root.fid; name: root.text; outgoing: root.outgoing; inRoom: true
             status: root.fileStatus; size: root.fileSize; done: root.fileDone; speed: root.fileSpeed
             error: root.fileError; image: root.fileImage; url: root.fileUrl; downloads: root.fileDownloads; ext: root.fileExt
+        }
+        VoiceCard {
+            id: voiceCard
+            visible: root.isVoice
+            x: 12; y: bubble.contentTop + 2
+            width: Math.min(280, root.maxBubbleWidth - 24)
+            fid: root.fid; url: root.fileUrl; status: root.fileStatus; done: root.fileDone; outgoing: root.outgoing
         }
         TextEdit {
             id: body
@@ -123,7 +133,7 @@ Item {
         Text {
             id: meta
             anchors.right: parent.right; anchors.rightMargin: 10
-            anchors.top: root.isFile ? fileCard.bottom : body.bottom; anchors.topMargin: root.isFile ? 6 : 2
+            anchors.top: root.isFile ? root.card.bottom : body.bottom; anchors.topMargin: root.isFile ? 6 : 2
             text: root.time
             color: root.outgoing ? "#b0ffffff" : Theme.textFaint
             font.pixelSize: 10

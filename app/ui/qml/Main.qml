@@ -23,6 +23,38 @@ ApplicationWindow {
         app.setUiSetting("sidebarCollapsed", sidebarCollapsed ? "1" : "0")
     }
     Shortcut { sequence: "Ctrl+B"; onActivated: win.toggleSidebar() }
+
+    // Modo compacto: ventana flotante pequeña durante una llamada o en una sala
+    readonly property bool inVoice: voice.callState === "active" || voice.callState === "outgoing" || rooms.myRoomId !== ""
+    property bool compact: false
+    function enterCompact(hideMain) {
+        if (!inVoice) return
+        compact = true
+        compactWin.placeInitial()
+        compactWin.show()
+        if (hideMain) win.hide()
+    }
+    function leaveCompact() {
+        if (!compact) return
+        compact = false
+        compactWin.hide()
+        win.bringToFront()
+    }
+    onInVoiceChanged: if (!inVoice && compact) leaveCompact()
+    onVisibilityChanged: {
+        const v = win.visibility
+        if (v === Window.Minimized && inVoice && !compact && app.uiSetting("compactOnMinimize", "1") === "1")
+            enterCompact(false)
+        else if (compact && v !== Window.Minimized && v !== Window.Hidden) {
+            compact = false; compactWin.hide()   // volvió a la ventana completa (Dock, barra de tareas…)
+        }
+    }
+    CompactWindow {
+        id: compactWin
+        objectName: "compactWindow"
+        anchorWindow: win
+        onExpandRequested: win.leaveCompact()
+    }
     function openPeer(peerId) {
         if (peerId === "") return
         app.openChat(peerId); app.markCurrentRead(); view = "chat"
@@ -84,6 +116,10 @@ ApplicationWindow {
     Connections {
         target: files
         function onError(msg) { toast.show(msg, "triangle-alert") }
+    }
+    Connections {
+        target: voicemsg
+        function onError(msg) { toast.show(msg, "mic-off") }
     }
 
     Connections {

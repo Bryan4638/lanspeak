@@ -16,7 +16,7 @@ from app.core.files import Transfer
 from app.core.node import Node
 
 FILE_ROLES = ["fid", "fileStatus", "fileSize", "fileDone", "fileSpeed", "fileError", "fileImage",
-              "fileUrl", "fileDownloads", "fileExt"]
+              "fileUrl", "fileDownloads", "fileExt", "fileKind"]
 
 
 def human_size(n: float) -> str:
@@ -33,7 +33,7 @@ def file_role(t: Transfer | None, fid: str | None, role: str):
         return fid or ""
     if not t:
         return {"fileStatus": "", "fileSize": "", "fileDone": 0.0, "fileSpeed": "", "fileError": "",
-                "fileImage": False, "fileUrl": "", "fileDownloads": 0, "fileExt": ""}.get(role)
+                "fileImage": False, "fileUrl": "", "fileDownloads": 0, "fileExt": "", "fileKind": ""}.get(role)
     if role == "fileStatus":
         return t.status
     if role == "fileSize":
@@ -53,6 +53,8 @@ def file_role(t: Transfer | None, fid: str | None, role: str):
         return t.downloads
     if role == "fileExt":
         return Path(t.name).suffix.lower().lstrip(".")
+    if role == "fileKind":
+        return t.kind
     return None
 
 
@@ -145,6 +147,14 @@ class FilesBridge(QObject):
     @Slot(str)
     def shareInRoom(self, url: str) -> None:
         self._run(self._f.share_in_room(self._path(url)))
+
+    @Slot(str, str)
+    def sendVoice(self, peer_id: str, url: str) -> None:
+        self._run(self._f.send_file(peer_id, self._path(url), kind="voice"))
+
+    @Slot(str)
+    def shareVoiceInRoom(self, url: str) -> None:
+        self._run(self._f.share_in_room(self._path(url), kind="voice"))
 
     @Slot(str)
     def accept(self, fid: str) -> None:

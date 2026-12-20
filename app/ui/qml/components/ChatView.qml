@@ -170,6 +170,7 @@ Item {
             onSubmitted: (text, replyMid) => app.sendMessage(text, replyMid)
             onAttachRequested: filePicker.open()
             onFilesPasted: (urls) => { for (const u of urls) files.sendToPeer(app.currentId, u) }
+            onVoiceRecorded: (url) => files.sendVoice(app.currentId, url)
             onTyping: app.userTyping()
         }
     }

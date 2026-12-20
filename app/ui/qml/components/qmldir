@@ -36,3 +36,5 @@ ReactionChips 1.0 ReactionChips.qml
 MessageActions 1.0 MessageActions.qml
 ReactionPopup 1.0 ReactionPopup.qml
 VideoWindow 1.0 VideoWindow.qml
+CompactWindow 1.0 CompactWindow.qml
+VoiceCard 1.0 VoiceCard.qml
