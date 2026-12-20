@@ -275,6 +275,15 @@ Popup {
                     checked: app.autostartEnabled
                     onToggled: (on) => app.setAutostart(on)
                 }
+                Toggle {
+                    enabled: app.backgroundSupported
+                    title: "Seguir en segundo plano al cerrar la ventana"
+                    detail: !app.backgroundSupported ? "Tu escritorio no tiene bandeja del sistema: cerrar la ventana cierra LanSpeak."
+                          : Qt.platform.os === "osx" ? "Vuelve a abrirla desde el Dock. Para salir del todo: Cmd+Q."
+                          : "Vuelve a abrirla desde el icono de la bandeja. Para salir del todo: clic derecho › Salir."
+                    checked: app.closeToBackground
+                    onToggled: (on) => app.setCloseToBackground(on)
+                }
 
                 Label_ { text: "ACTUALIZACIONES"; Layout.topMargin: 6 }
                 RowLayout {

@@ -100,6 +100,13 @@ ApplicationWindow {
     Shortcut { sequence: "Ctrl+Shift+M"; enabled: voice.callState === "active" || rooms.myRoomId !== ""; onActivated: voice.toggleMute() }
     Shortcut { sequence: "Ctrl+Shift+D"; enabled: voice.callState === "active" || rooms.myRoomId !== ""; onActivated: voice.toggleDeafen() }
 
+    // Cerrar la ventana: seguir en segundo plano (si se puede volver a ella) o salir
+    onClosing: (close) => {
+        close.accepted = false
+        if (app.closeToBackground) { win.hide(); app.hiddenToBackground() }
+        else app.quitApp()
+    }
+
     // Notificaciones del sistema: al pulsarlas, traer la ventana y abrir la conversación
     function bringToFront() {
         if (win.visibility === Window.Minimized) win.showNormal()
@@ -344,6 +351,18 @@ ApplicationWindow {
                                 }
                                 background: Rectangle { color: parent.highlighted ? Theme.surfaceHover : "transparent"; radius: 6 }
                             }
+                        }
+                        MenuSeparator { contentItem: Rectangle { implicitHeight: 1; color: Theme.border } }
+                        MenuItem {
+                            text: "Salir de LanSpeak"
+                            onTriggered: app.quitApp()
+                            contentItem: Row {
+                                spacing: 10
+                                leftPadding: 2
+                                Icon { name: "log-out"; size: 14; color: Theme.textMuted; anchors.verticalCenter: parent.verticalCenter }
+                                Text { text: "Salir de LanSpeak"; color: Theme.text; font.pixelSize: 13 }
+                            }
+                            background: Rectangle { color: parent.highlighted ? Theme.surfaceHover : "transparent"; radius: 6 }
                         }
                     }
                 }

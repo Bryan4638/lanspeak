@@ -117,7 +117,7 @@ class _OsaScriptBackend:
 class _TrayBackend:
     """Icono de bandeja + notificación (Windows; también sirve en Linux con bandeja)."""
 
-    def __init__(self, on_click, on_open, on_quit) -> None:
+    def __init__(self, on_click, on_open, on_quit, on_status=None) -> None:
         from PySide6.QtGui import QAction, QIcon
         from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
@@ -127,11 +127,22 @@ class _TrayBackend:
 
         self.tray = QSystemTrayIcon(QIcon(str(ICON)))
         self.tray.setToolTip(config.APP_NAME)
+        if not QSystemTrayIcon.isSystemTrayAvailable():
+            raise RuntimeError("el escritorio no tiene bandeja del sistema")
         self.menu = QMenu()
-        for text, cb in (("Abrir LanSpeak", on_open), ("Salir", on_quit)):
-            act = QAction(text, self.menu)
-            act.triggered.connect(cb)
-            self.menu.addAction(act)
+        act = QAction("Abrir LanSpeak", self.menu)
+        act.triggered.connect(on_open)
+        self.menu.addAction(act)
+        if on_status:
+            sub = self.menu.addMenu("Estado")
+            for key, text in (("online", "Disponible"), ("away", "Ausente"), ("busy", "Ocupado")):
+                a = QAction(text, sub)
+                a.triggered.connect(lambda _=False, k=key: on_status(k))
+                sub.addAction(a)
+        self.menu.addSeparator()
+        act = QAction("Salir", self.menu)
+        act.triggered.connect(on_quit)
+        self.menu.addAction(act)
         self.tray.setContextMenu(self.menu)
         self.tray.activated.connect(
             lambda reason: on_open() if reason in (QSystemTrayIcon.ActivationReason.Trigger,
@@ -182,6 +193,7 @@ class Notifier(QObject):
     activated = Signal(str)
     openRequested = Signal()
     quitRequested = Signal()
+    statusRequested = Signal(str)
     enabledChanged = Signal()
     permissionChanged = Signal()
     popupPositionChanged = Signal()
@@ -196,6 +208,7 @@ class Notifier(QObject):
         pos = db.get("popup.position", "center") or "center"
         self._popup_pos = pos if pos in self.POSITIONS else "center"
         self._backend = None
+        self._tray: _TrayBackend | None = None  # icono de bandeja (Windows/Linux)
         self.kind = "none"
         self._permission = "granted"  # granted · denied · silent · unknown
         self._statusFromThread.connect(self._set_permission)
@@ -209,11 +222,25 @@ class Notifier(QObject):
                     log.info("Notificaciones nativas no disponibles (%s): uso osascript", e)
                     self._backend, self.kind = _OsaScriptBackend(), "osascript"
             elif sys.platform == "win32":
-                self._backend, self.kind = _TrayBackend(click, self.openRequested.emit, self.quitRequested.emit), "tray"
+                self._tray = self._make_tray()
+                self._backend, self.kind = self._tray, "tray"
             else:
                 self._backend, self.kind = _FreedesktopBackend(), "freedesktop"
         except Exception as e:
             log.warning("Sin notificaciones del sistema: %s", e)
+        if sys.platform.startswith("linux"):
+            try:
+                self._tray = self._make_tray()
+            except Exception as e:
+                log.info("Sin icono en la bandeja: %s", e)
+
+    def _make_tray(self) -> _TrayBackend:
+        return _TrayBackend(self.activated.emit, self.openRequested.emit, self.quitRequested.emit,
+                            self.statusRequested.emit)
+
+    @property
+    def has_tray(self) -> bool:
+        return self._tray is not None
         log.info("Notificaciones: %s", self.kind)
 
     @Property(bool, notify=enabledChanged)
@@ -305,8 +332,9 @@ class Notifier(QObject):
                 pass
 
     def close(self) -> None:
-        if hasattr(self._backend, "close"):
-            self._backend.close()
+        for b in {id(x): x for x in (self._backend, self._tray) if x}.values():
+            if hasattr(b, "close"):
+                b.close()
 
 
 def run_test() -> int:

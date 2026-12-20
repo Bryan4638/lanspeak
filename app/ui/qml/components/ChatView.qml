@@ -150,6 +150,7 @@ Item {
             attachTip: app.currentConnected ? "Enviar archivo (o arrástralo aquí)" : "El colega no está conectado"
             onSubmitted: (text) => app.sendMessage(text)
             onAttachRequested: filePicker.open()
+            onFilesPasted: (urls) => { for (const u of urls) files.sendToPeer(app.currentId, u) }
             onTyping: app.userTyping()
         }
     }

@@ -12,6 +12,7 @@ FocusScope {
     readonly property bool inputFocused: area.activeFocus
     signal submitted(string text)
     signal attachRequested()
+    signal filesPasted(var urls)      // Ctrl/Cmd+V con archivos o una captura, tras confirmar
     signal typing()
 
     implicitHeight: Math.min(160, area.implicitHeight + 32)
@@ -49,8 +50,9 @@ FocusScope {
         }
 
         ScrollView {
+            focus: true  // pasa el foco del FocusScope al TextArea
             anchors.left: attachBtn.right; anchors.leftMargin: 0
-            anchors.right: sendBtn.left; anchors.rightMargin: 4
+            anchors.right: emojiBtn.left; anchors.rightMargin: 2
             anchors.top: parent.top; anchors.bottom: parent.bottom
 
             TextArea {
@@ -77,8 +79,121 @@ FocusScope {
                     else submit()
                 }
                 Keys.onEnterPressed: (event) => submit()
+                // Pegar: si el portapapeles trae archivos o una imagen, previsualizar y enviar
+                Keys.onPressed: (event) => {
+                    if (!event.matches(StandardKey.Paste) || !mi.attachEnabled) { event.accepted = false; return }
+                    const c = files.clipboardFiles()
+                    if (c.kind === "none") { event.accepted = false; return }
+                    event.accepted = true
+                    pastePopup.show(c)
+                }
                 onTextChanged: if (text.length > 0) mi.typing()
             }
+        }
+
+        // Confirmación de lo pegado
+        Popup {
+            id: pastePopup
+            property var pasted: ({ kind: "none", urls: [], names: [], sizes: [] })
+            function show(c) { pasted = c; open() }
+            function finish(send) {
+                if (send) mi.filesPasted(pasted.urls)
+                else if (pasted.kind === "image") files.discardPasted(pasted.urls[0])
+                pasted = { kind: "none", urls: [], names: [], sizes: [] }
+                close()
+            }
+            x: 0
+            y: -height - 8
+            width: Math.min(360, parent.width)
+            padding: 14
+            modal: true
+            focus: true
+            dim: false
+            closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+            onClosed: { if (pasted.kind !== "none") finish(false); area.forceActiveFocus() }
+            background: Rectangle { color: Theme.surfaceAlt; radius: Theme.radius; border.color: Theme.border }
+            contentItem: Column {
+                spacing: 10
+                focus: true
+                Keys.onReturnPressed: pastePopup.finish(true)
+                Keys.onEnterPressed: pastePopup.finish(true)
+                Text {
+                    text: pastePopup.pasted.kind === "image" ? "Enviar captura pegada"
+                          : pastePopup.pasted.urls.length === 1 ? "Enviar archivo pegado"
+                          : "Enviar " + pastePopup.pasted.urls.length + " archivos pegados"
+                    color: Theme.text; font.pixelSize: 14; font.weight: Font.DemiBold
+                }
+                Image {
+                    visible: pastePopup.pasted.kind === "image"
+                    source: visible ? pastePopup.pasted.urls[0] : ""
+                    width: parent.width; height: Math.min(200, implicitHeight * width / Math.max(1, implicitWidth))
+                    fillMode: Image.PreserveAspectFit
+                    asynchronous: true
+                    cache: false
+                }
+                Repeater {
+                    model: pastePopup.pasted.kind === "files" ? Math.min(5, pastePopup.pasted.names.length) : 0
+                    Row {
+                        required property int index
+                        spacing: 8
+                        Icon { name: "file"; size: 15; color: Theme.textMuted; anchors.verticalCenter: parent.verticalCenter }
+                        Text { text: pastePopup.pasted.names[index]; color: Theme.text; font.pixelSize: 13
+                               elide: Text.ElideMiddle; width: pastePopup.availableWidth - 90 }
+                        Text { text: pastePopup.pasted.sizes[index]; color: Theme.textFaint; font.pixelSize: 12 }
+                    }
+                }
+                Text {
+                    visible: pastePopup.pasted.kind === "files" && pastePopup.pasted.names.length > 5
+                    text: "y " + (pastePopup.pasted.names.length - 5) + " más"
+                    color: Theme.textFaint; font.pixelSize: 12
+                }
+                Row {
+                    anchors.right: parent.right
+                    spacing: 8
+                    Button {
+                        text: "Cancelar"
+                        onClicked: pastePopup.finish(false)
+                        contentItem: Text { text: parent.text; color: Theme.text; font.pixelSize: 13; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+                        background: Rectangle { implicitWidth: 90; implicitHeight: 32; radius: 8; color: parent.hovered ? Theme.surfaceHover : "transparent"; border.color: Theme.border }
+                    }
+                    Button {
+                        text: "Enviar"
+                        onClicked: pastePopup.finish(true)
+                        contentItem: Text { text: parent.text; color: "white"; font.pixelSize: 13; font.weight: Font.DemiBold; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+                        background: Rectangle { implicitWidth: 90; implicitHeight: 32; radius: 8; color: parent.pressed ? Qt.darker(Theme.accent, 1.2) : Theme.accent }
+                    }
+                }
+            }
+        }
+
+        // Emojis
+        RoundButton {
+            id: emojiBtn
+            anchors.right: sendBtn.left; anchors.rightMargin: 2
+            anchors.verticalCenter: parent.verticalCenter
+            width: 34; height: 34
+            focusPolicy: Qt.NoFocus
+            onClicked: emojiPicker.opened ? emojiPicker.close() : emojiPicker.open()
+            background: Rectangle {
+                radius: 17
+                color: emojiBtn.hovered || emojiPicker.opened ? Theme.surfaceHover : "transparent"
+                Behavior on color { ColorAnimation { duration: 120 } }
+            }
+            contentItem: Item {
+                Icon { anchors.centerIn: parent; name: "smile"; size: 18
+                       color: emojiBtn.hovered || emojiPicker.opened ? Theme.text : Theme.textMuted }
+            }
+            ToolTip.visible: hovered && !emojiPicker.opened
+            ToolTip.delay: 500
+            ToolTip.text: "Emojis"
+        }
+        EmojiPicker {
+            id: emojiPicker
+            parent: emojiBtn
+            x: emojiBtn.width - width
+            y: -height - 14
+            onPicked: (e) => { area.insert(area.cursorPosition, e) }
+            onClosed: area.forceActiveFocus()
         }
 
         RoundButton {

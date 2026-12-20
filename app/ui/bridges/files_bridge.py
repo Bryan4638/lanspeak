@@ -5,10 +5,12 @@ from __future__ import annotations
 import asyncio
 import subprocess
 import sys
+import time
+from datetime import datetime
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QUrl, Signal, Slot
-from PySide6.QtGui import QDesktopServices
+from PySide6.QtCore import QMimeData, QObject, QUrl, Signal, Slot
+from PySide6.QtGui import QDesktopServices, QGuiApplication, QImage
 
 from app.core.files import Transfer
 from app.core.node import Node
@@ -85,6 +87,56 @@ class FilesBridge(QObject):
     def _path(url_or_path: str) -> str:
         u = QUrl(url_or_path)
         return u.toLocalFile() if u.isLocalFile() else url_or_path
+
+    # ---- Pegar archivos o capturas (Ctrl/Cmd+V en la barra de escritura)
+    CLIP_TTL = 30 * 24 * 3600  # las capturas pegadas se guardan un mes (el colega puede reanudar)
+
+    def _clip_dir(self) -> Path:
+        d = self._node.settings.data_dir / "pegados"
+        d.mkdir(parents=True, exist_ok=True)
+        return d
+
+    def clean_pasted(self) -> None:
+        try:
+            for f in self._clip_dir().glob("*.png"):
+                if time.time() - f.stat().st_mtime > self.CLIP_TTL:
+                    f.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+    def pasted(self, md: QMimeData | None, image: QImage | None = None) -> dict:
+        """Qué trae el portapapeles: archivos locales, una imagen (se guarda en PNG) o nada."""
+        if md is None:
+            return {"kind": "none"}
+        paths = [u.toLocalFile() for u in md.urls() if u.isLocalFile()]
+        paths = [p for p in paths if Path(p).is_file()]
+        if paths:
+            return {"kind": "files", "urls": [QUrl.fromLocalFile(p).toString() for p in paths],
+                    "names": [Path(p).name for p in paths], "sizes": [human_size(Path(p).stat().st_size) for p in paths]}
+        if md.hasImage():
+            img = image if image is not None else QImage(md.imageData())
+            if img.isNull():
+                return {"kind": "none"}
+            name = f"Captura {datetime.now():%Y-%m-%d %H.%M.%S}.png"
+            path = self._clip_dir() / name
+            if not img.save(str(path), "PNG"):
+                return {"kind": "none"}
+            return {"kind": "image", "urls": [QUrl.fromLocalFile(str(path)).toString()], "names": [name],
+                    "sizes": [human_size(path.stat().st_size)]}
+        return {"kind": "none"}
+
+    @Slot(result="QVariantMap")
+    def clipboardFiles(self) -> dict:
+        cb = QGuiApplication.clipboard()
+        md = cb.mimeData()
+        return self.pasted(md, cb.image() if md is not None and md.hasImage() else None)
+
+    @Slot(str)
+    def discardPasted(self, url: str) -> None:
+        """Cancelar el envío de una captura pegada: borrar el PNG temporal."""
+        p = Path(self._path(url))
+        if p.parent == self._clip_dir():
+            p.unlink(missing_ok=True)
 
     @Slot(str, str)
     def sendToPeer(self, peer_id: str, url: str) -> None:

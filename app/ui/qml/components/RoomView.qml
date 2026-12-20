@@ -219,6 +219,7 @@ Item {
             attachTip: "Compartir archivo con la sala (o arrástralo aquí)"
             onSubmitted: (text) => rooms.sendMessage(text)
             onAttachRequested: roomPicker.open()
+            onFilesPasted: (urls) => { for (const u of urls) files.shareInRoom(u) }
         }
     }
 

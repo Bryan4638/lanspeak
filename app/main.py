@@ -9,7 +9,7 @@ import signal
 import sys
 from pathlib import Path
 
-from PySide6.QtCore import QUrl
+from PySide6.QtCore import QEvent, QObject, Qt, QUrl
 from PySide6.QtGui import QGuiApplication, QIcon
 from PySide6.QtWidgets import QApplication
 from PySide6.QtQml import QQmlApplicationEngine, qmlRegisterType
@@ -69,6 +69,30 @@ def platform_setup() -> None:
             pass
 
 
+class _QuitFilter(QObject):
+    """Cmd+Q / «Salir» del Dock en macOS llegan como QEvent.Quit: salir de verdad
+    (sin esto, Qt cerraría las ventanas y solo se ocultarían)."""
+
+    def __init__(self, on_quit) -> None:
+        super().__init__()
+        self._on_quit = on_quit
+
+    def eventFilter(self, obj, ev) -> bool:
+        if ev.type() == QEvent.Type.Quit:
+            self._on_quit()
+            return True
+        return False
+
+
+def _mac_hide_app() -> None:
+    """Oculta la app (como Cmd+H): al pulsar el Dock se reactiva y vuelve la ventana."""
+    try:
+        from AppKit import NSApplication
+        NSApplication.sharedApplication().hide_(None)
+    except Exception:
+        pass
+
+
 class UI:
     """Puentes Python ↔ QML y el motor QML con la ventana principal cargada."""
 
@@ -80,15 +104,21 @@ class UI:
         self.voice = VoiceBridge(node, self.model)
         self.rooms = RoomsBridge(node, self.model)
         self.files = FilesBridge(node, lambda fid: (self.messages.refresh_file(fid), self.rooms.messages.refresh_file(fid)))
+        self.files.clean_pasted()
         self.video = VideoBridge(node, self.model)
         self.updates = UpdatesBridge(node)
         self.sounds = SoundsBridge(node)
         self.pokes = PokesBridge(node, self.sounds)
         self.voice.on_self_toggle.append(self.sounds.self_toggle)
         self.notifier = Notifier(node.db)
-        self.notifier.quitRequested.connect(lambda: [w.close() for w in QGuiApplication.allWindows()])
-        # Instalar una actualización: cerrar la ventana dispara el apagado ordenado
-        node.updates.request_quit = lambda: [w.close() for w in QGuiApplication.allWindows()]
+        # Salir de verdad: bandeja, menú, Cmd+Q o al instalar una actualización
+        self.notifier.quitRequested.connect(self.app.quitApp)
+        self.notifier.statusRequested.connect(self.app.setStatus)
+        node.updates.request_quit = self.app.quitApp
+        # Cerrar la ventana la oculta si hay forma de volver a ella (Dock en macOS o bandeja)
+        self.app.background_supported = sys.platform == "darwin" or self.notifier.has_tray
+        self.app.wentToBackground.connect(self._went_background)
+        self._node = node
 
         self.engine = QQmlApplicationEngine()
         self.icons = IconProvider()
@@ -103,7 +133,33 @@ class UI:
         self.window = self.engine.rootObjects()[0] if self.engine.rootObjects() else None
         self.app._init_autostart()
         if node.settings.background and self.window:  # abierta al iniciar sesión
-            self.window.showMinimized()
+            if self.app.background_supported:
+                self.window.hide()
+                if sys.platform == "darwin":
+                    _mac_hide_app()
+            else:
+                self.window.showMinimized()
+        app = QGuiApplication.instance()
+        if app and sys.platform == "darwin":  # pulsar el Dock con la ventana oculta: mostrarla
+            app.applicationStateChanged.connect(self._app_state)
+
+    def show_window(self) -> None:
+        if self.window:
+            self.window.bringToFront()
+
+    def _app_state(self, state) -> None:
+        if state == Qt.ApplicationState.ApplicationActive and self.window and not self.window.isVisible():
+            self.show_window()
+
+    def _went_background(self) -> None:
+        db = self._node.db
+        if db.get("ui.backgroundHintShown") != "1":
+            db.set("ui.backgroundHintShown", "1")
+            how = ("Púlsalo en el Dock para volver; para salir, Cmd+Q." if sys.platform == "darwin"
+                   else "Haz clic en su icono de la bandeja para volver; para salir, clic derecho › Salir.")
+            self.notifier.notify("LanSpeak sigue abierto", "Seguirás recibiendo llamadas y mensajes. " + how)
+        if sys.platform == "darwin":
+            _mac_hide_app()
 
     def close(self) -> None:
         """Destruye la interfaz antes que los puentes (evita avisos de 'null' al salir)."""
@@ -129,7 +185,11 @@ async def run(settings: config.Settings, app: QGuiApplication) -> int:
     # colegas y cierra la red ordenadamente, y después termina Qt.
     quit_event = asyncio.Event()
     app.setQuitOnLastWindowClosed(False)
-    app.lastWindowClosed.connect(quit_event.set)
+    bridge.quitRequested.connect(quit_event.set)
+    quit_filter = _QuitFilter(quit_event.set)
+    app.installEventFilter(quit_filter)
+    global _quit
+    _quit = quit_event.set
     try:
         await quit_event.wait()
     finally:
@@ -140,6 +200,9 @@ async def run(settings: config.Settings, app: QGuiApplication) -> int:
         ui.close()
         await asyncio.sleep(0.05)
     return 0
+
+
+_quit = lambda: None  # lo fija run(): salir de verdad (apagado ordenado)
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -164,8 +227,8 @@ def main(argv: list[str] | None = None) -> None:
     app.setApplicationVersion(config.APP_VERSION)
     app.setDesktopFileName(config.APP_ID)  # Wayland/X11: enlaza con lanspeak.desktop (icono)
     app.setWindowIcon(QIcon(str(ICON)))
-    # Ctrl+C en la terminal: cerrar las ventanas dispara el apagado ordenado
-    signal.signal(signal.SIGINT, lambda *_: [w.close() for w in app.allWindows()])
+    # Ctrl+C en la terminal: apagado ordenado
+    signal.signal(signal.SIGINT, lambda *_: _quit())
 
     try:
         code = qasync.run(run(settings, app))

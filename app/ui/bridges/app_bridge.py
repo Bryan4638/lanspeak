@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import json
+from pathlib import Path
 
 from PySide6.QtCore import Property, QObject, QTimer, Signal, Slot
 
@@ -16,6 +18,8 @@ from app.ui.bridges.peers_model import PeersModel, avatar_color, display_status
 
 TYPING_VISIBLE_MS = 4000
 
+
+EMOJI_FILE = Path(__file__).resolve().parents[1] / "assets" / "emojis.json"
 
 class AppBridge(QObject):
     nicknameChanged = Signal()
@@ -207,6 +211,58 @@ class AppBridge(QObject):
         if autostart.supported():
             autostart.set_enabled(on)
             self.autostartChanged.emit()
+
+    # ---- Segundo plano: cerrar la ventana no cierra LanSpeak
+    quitRequested = Signal()        # salir de verdad (menú, bandeja, Cmd+Q)
+    wentToBackground = Signal()     # la ventana se ocultó (Python avisa la 1.ª vez)
+    backgroundChanged = Signal()
+    background_supported = False    # lo fija main.py: macOS (Dock) o bandeja disponible
+
+    @Property(bool, constant=True)
+    def backgroundSupported(self) -> bool:
+        return self.background_supported
+
+    @Property(bool, notify=backgroundChanged)
+    def closeToBackground(self) -> bool:
+        return self.background_supported and (self._node.db.get("ui.closeToBackground", "1") or "1") == "1"
+
+    @Slot(bool)
+    def setCloseToBackground(self, on: bool) -> None:
+        self._node.db.set("ui.closeToBackground", "1" if on else "0")
+        self.backgroundChanged.emit()
+
+    @Slot()
+    def quitApp(self) -> None:
+        self.quitRequested.emit()
+
+    @Slot()
+    def hiddenToBackground(self) -> None:
+        self.wentToBackground.emit()
+
+    # ---- Emojis (selector): lista generada por scripts/gen_emojis.py
+    _emojis: dict | None = None
+
+    @Property("QVariantMap", constant=True)
+    def emojiData(self) -> dict:
+        if AppBridge._emojis is None:
+            try:
+                AppBridge._emojis = json.loads(EMOJI_FILE.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                AppBridge._emojis = {"groups": [], "emojis": []}
+        return AppBridge._emojis
+
+    emojiRecentChanged = Signal()
+
+    @Property(list, notify=emojiRecentChanged)
+    def emojiRecent(self) -> list:
+        raw = self._node.db.get("ui.emoji.recent", "") or ""
+        return [e for e in raw.split(" ") if e]
+
+    @Slot(str)
+    def useEmoji(self, e: str) -> None:
+        rec = [e] + [x for x in self.emojiRecent if x != e]
+        self._node.db.set("ui.emoji.recent", " ".join(rec[:32]))
+        self.emojiRecentChanged.emit()
 
     # Preferencias de la interfaz (barra lateral plegada, etc.)
     @Slot(str, str, result=str)
