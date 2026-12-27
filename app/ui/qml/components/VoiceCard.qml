@@ -13,10 +13,22 @@ Item {
     readonly property bool ready: url !== ""
     readonly property bool isCurrent: ready && voicemsg.current === url
     readonly property bool isPlaying: isCurrent && voicemsg.playing
+    // Solo un mensaje de voz pide su duración y su onda: la burbuja crea esta tarjeta
+    // para cualquier archivo, y leer así una película compartida bloqueaba la ventana.
+    // No se pide nada hasta que la tarjeta está montada: mientras se crea, `url` puede
+    // llegar antes que `active`.
+    property bool active: false
+    property bool mounted: false
     property var meta: ({ duration: 0, wave: [] })
-    function loadMeta() { if (url !== "") meta = voicemsg.info(url) }
+    function loadMeta() { if (mounted && active && url !== "") meta = voicemsg.info(url) }
     onUrlChanged: loadMeta()
-    Component.onCompleted: loadMeta()
+    onActiveChanged: loadMeta()
+    Component.onCompleted: { mounted = true; loadMeta() }
+    Connections {   // se calculan en segundo plano: llegan un momento después
+        target: voicemsg
+        enabled: vc.active
+        function onInfoReady(u) { if (u === vc.url) vc.loadMeta() }
+    }
 
     readonly property real progress: isCurrent && meta.duration > 0 ? Math.min(1, voicemsg.position / meta.duration) : 0
     readonly property color fg: outgoing ? "white" : Theme.text

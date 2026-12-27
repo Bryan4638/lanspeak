@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 
@@ -15,6 +16,10 @@ from app.core.node import Node
 log = logging.getLogger(__name__)
 
 SPEEDS = [1.0, 1.5, 2.0]
+NO_INFO = {"duration": 0.0, "wave": []}
+# Leer la duración y la onda de un mensaje de voz lo decodifica entero: en un hilo aparte
+# (uno solo, para no acaparar el procesador al abrir un chat con muchos).
+_info_pool = ThreadPoolExecutor(1, thread_name_prefix="lanspeak-voiceinfo")
 
 
 class VoiceMsgBridge(QObject):
@@ -23,6 +28,7 @@ class VoiceMsgBridge(QObject):
     playbackChanged = Signal()
     recorded = Signal(str)          # url del .ogg listo para enviar
     error = Signal(str)
+    infoReady = Signal(str)         # url: ya se conoce su duración y su onda (volver a pedir info)
 
     def __init__(self, node: Node, parent=None) -> None:
         super().__init__(parent)
@@ -34,6 +40,8 @@ class VoiceMsgBridge(QObject):
         self._timer.setInterval(100)
         self._timer.timeout.connect(self._on_tick)
         self._tasks: set[asyncio.Task] = set()
+        self._infos: dict[str, dict] = {}       # ruta -> {duration, wave} ya calculado
+        self._info_pending: set[str] = set()
 
     def _dir(self) -> Path:
         return self._node.settings.data_dir / "voz"
@@ -123,8 +131,37 @@ class VoiceMsgBridge(QObject):
     # ------------------------------------------------------------ reproducir
     @Slot(str, result="QVariantMap")
     def info(self, url: str) -> dict:
+        """Duración y onda de un mensaje de voz. No bloquea la interfaz: si aún no se
+        conocen devuelve vacío, las calcula en segundo plano y avisa con infoReady(url)."""
         p = self._path(url)
-        return vm.info(p) if p and Path(p).exists() else {"duration": 0.0, "wave": []}
+        if not p:
+            return NO_INFO
+        known = self._infos.get(p)
+        if known is not None:
+            return known
+        if p not in self._info_pending:
+            self._info_pending.add(p)
+            t = asyncio.ensure_future(self._load_info(url, p))
+            self._tasks.add(t)
+            t.add_done_callback(self._tasks.discard)
+        return NO_INFO
+
+    async def _load_info(self, url: str, p: str) -> None:
+        try:
+            got = await asyncio.get_running_loop().run_in_executor(_info_pool, self._read_info, p)
+        except Exception:
+            log.exception("Mensaje de voz: no se pudo leer %s", p)
+            got = None
+        self._info_pending.discard(p)
+        if got is None:
+            return  # el archivo aún no existe: se volverá a pedir
+        self._infos[p] = got
+        if got["duration"] > 0:
+            self.infoReady.emit(url)
+
+    @staticmethod
+    def _read_info(p: str) -> dict | None:
+        return vm.info(p) if Path(p).exists() else None
 
     @Property(str, notify=playbackChanged)
     def current(self) -> str:
@@ -174,7 +211,7 @@ class VoiceMsgBridge(QObject):
     @Slot(str, float)
     def seek(self, url: str, frac: float) -> None:
         p = self._path(url)
-        dur = vm.info(p)["duration"]
+        dur = (self._infos.get(p) or vm.info(p))["duration"]
         self._play(p, max(0.0, min(1.0, frac)) * dur)
 
     @Slot()

@@ -103,6 +103,7 @@ Item {
         VoiceCard {
             id: voiceCard
             visible: root.isVoice
+            active: root.isVoice
             x: 12; y: bubble.contentTop + 2
             width: Math.min(280, root.maxBubbleWidth - 24)
             fid: root.fid; url: root.fileUrl; status: root.fileStatus; done: root.fileDone; outgoing: root.outgoing

@@ -28,6 +28,7 @@ MAX_SECONDS = 300     # 5 minutos
 MIN_SECONDS = 0.5     # más corto que esto se descarta (pulsación sin querer)
 BITRATE = 32_000
 WAVE_BARS = 48
+MAX_INFO_BYTES = 8 * 1024 * 1024   # 5 minutos de voz son ~1,2 MB: más que esto no es un mensaje de voz
 
 
 # ------------------------------------------------------------------ grabar
@@ -178,10 +179,17 @@ def _info(path: str, mtime: float) -> tuple[float, tuple[float, ...]]:
 
 
 def info(path: str | Path) -> dict:
-    """{duration, wave} de un mensaje de voz (en caché mientras no cambie)."""
+    """{duration, wave} de un mensaje de voz (en caché mientras no cambie).
+
+    Decodifica el archivo entero, así que tarda: no llamar desde el hilo de la interfaz
+    salvo que ya esté en caché. Solo para mensajes de voz: un archivo mayor que
+    MAX_INFO_BYTES (una película compartida en el chat, por ejemplo) no se lee."""
     p = Path(path)
     try:
-        dur, wave = _info(str(p), p.stat().st_mtime)
+        st = p.stat()
+        if st.st_size > MAX_INFO_BYTES:
+            return {"duration": 0.0, "wave": []}
+        dur, wave = _info(str(p), st.st_mtime)
         return {"duration": dur, "wave": list(wave)}
     except Exception as e:
         log.info("No se pudo leer el audio %s: %s", p.name, e)
