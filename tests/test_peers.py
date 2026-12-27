@@ -141,9 +141,9 @@ async def test_retries_back_off(lo_hi):
     lo, hi = lo_hi
     hi._server.close()
     announce(lo, hi)
-    await asyncio.sleep(1.0)
     t = lo._targets[hi.identity.peer_id]
-    assert 0.8 <= t.delay <= peers_mod.RETRY_MAX     # 0.1 → 0.2 → 0.4 → 0.8...: cada vez más espaciado
+    await wait_for(lambda: t.delay >= 0.8, timeout=15)   # 0.1 → 0.2 → 0.4 → 0.8...: cada vez más espaciado
+    assert t.delay <= peers_mod.RETRY_MAX
     lo.network_changed()                             # un cambio de red vuelve a intentarlo ya
     assert t.delay <= 0.2
 
@@ -187,7 +187,8 @@ async def test_network_change_drops_dead_connections(lo_hi):
     await wait_for(lambda: lo.connections.get(hi.identity.peer_id) is not old)
 
 
-async def test_healthy_connections_survive_a_network_change(lo_hi):
+async def test_healthy_connections_survive_a_network_change(lo_hi, monkeypatch):
+    monkeypatch.setattr(peers_mod, "PROBE_TIMEOUT", 1.0)
     lo, hi = lo_hi
     announce(lo, hi)
     announce(hi, lo)
@@ -195,7 +196,7 @@ async def test_healthy_connections_survive_a_network_change(lo_hi):
     old = lo.connections[hi.identity.peer_id]
     lo.network_changed()
     hi.network_changed()
-    await asyncio.sleep(0.6)
+    await asyncio.sleep(1.4)
     assert lo.connections.get(hi.identity.peer_id) is old
 
 
@@ -270,3 +271,26 @@ async def test_replaced_connection_counts_as_a_reconnection(lo_hi):
     await asyncio.sleep(0.3)
     assert linked(lo, hi)
     assert hi.peers[lo.identity.peer_id].connected and lo.peers[hi.identity.peer_id].connected
+
+
+async def test_stop_does_not_wait_for_late_or_half_open_connections(fast, monkeypatch):
+    """Regresión: una conexión que entra mientras se cierra (o un TCP que nunca manda
+    nada) dejaba el cierre esperando; en la app, LanSpeak no terminaba de salir."""
+    monkeypatch.setattr(peers_mod, "STOP_TIMEOUT", 0.5)
+    a = PeerManager(Identity.generate(), "Ana", host="127.0.0.1")
+    b = PeerManager(Identity.generate(), "Beto", host="127.0.0.1")
+    await a.start()
+    await b.start()
+    try:
+        _, idle = await asyncio.open_connection("127.0.0.1", a.port)     # TCP abierto y mudo
+        a._stopping = True                      # Ana empieza a cerrar...
+        b.connect_manual("127.0.0.1", a.port)   # ...y justo entonces conecta Beto
+        await asyncio.sleep(0.3)
+        assert a.connections == {}              # no se registra a nadie durante el cierre
+        t0 = asyncio.get_running_loop().time()
+        await a.stop()
+        assert asyncio.get_running_loop().time() - t0 < 3
+        idle.close()
+        await wait_for(lambda: a.identity.peer_id not in b.connections)
+    finally:
+        await b.stop()

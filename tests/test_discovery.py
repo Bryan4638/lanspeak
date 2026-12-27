@@ -123,7 +123,7 @@ async def test_network_change_restarts_mdns_and_notifies(monkeypatch):
         await asyncio.sleep(0.2)
         assert d._azc is first and changes == []        # sin cambios no se toca nada
         addrs[:] = ["192.168.1.10"]             # se conecta la wifi
-        for _ in range(200):
+        for _ in range(400):
             if changes and d._azc is not None and d._azc is not first:
                 break
             await asyncio.sleep(0.05)

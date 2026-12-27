@@ -47,6 +47,7 @@ FALLBACK_GRACE = 6.0    # lo que espera el lado de id mayor antes de conectar é
 FRESH = 8.0             # una conexión con tráfico más reciente que esto está viva
 PROBE_TIMEOUT = 5.0     # tras un cambio de red: plazo para que conteste cada conexión
 SUPERVISE_INTERVAL = 1.0
+STOP_TIMEOUT = 2.0      # al cerrar: lo que se espera a las conexiones entrantes a medias
 HINT_TTL = 90.0         # cuánto se insiste con un colega del que solo tenemos una pista
 MAX_TARGETS = 256
 MAX_ADDRS = 4
@@ -198,7 +199,11 @@ class PeerManager:
         self._spawn(self._supervise_loop())
 
     async def stop(self) -> None:
-        self._stopping = True  # que el supervisor no reconecte mientras nos despedimos
+        # Desde aquí no se conecta ni se acepta a nadie: una conexión que entrase
+        # mientras nos despedimos se quedaría abierta, y el cierre esperándola.
+        self._stopping = True
+        if self._server:
+            self._server.close()
         for conn in list(self.connections.values()):
             try:
                 await asyncio.wait_for(conn.send({"t": protocol.BYE}), 0.5)
@@ -210,8 +215,10 @@ class PeerManager:
             t.cancel()
         await asyncio.gather(*self._tasks, return_exceptions=True)
         if self._server:
-            self._server.close()
-            await self._server.wait_closed()
+            try:  # espera a las conexiones entrantes a medias, pero no indefinidamente
+                await asyncio.wait_for(self._server.wait_closed(), STOP_TIMEOUT)
+            except asyncio.TimeoutError:
+                log.debug("Quedaban conexiones entrantes abiertas al cerrar")
 
     async def broadcast(self, msg: dict[str, Any]) -> None:
         await asyncio.gather(*(c.send(msg) for c in list(self.connections.values())), return_exceptions=True)
@@ -459,6 +466,9 @@ class PeerManager:
         except Exception:
             writer.close()
             return
+        if self._stopping:
+            writer.close()
+            return
         raw = self._raw_handlers.get(first.get("t"))
         if raw:
             try:
@@ -478,6 +488,9 @@ class PeerManager:
 
     # ------------------------------------------------------------ conexión
     def _register(self, conn: Connection, manual: bool = False) -> None:
+        if self._stopping:  # el handshake terminó cuando ya estábamos cerrando
+            conn.abort()
+            return
         old = self.connections.get(conn.peer_id)
         if old:
             # Ya había una: el otro lado perdió la suya (nosotros aún no lo habíamos
