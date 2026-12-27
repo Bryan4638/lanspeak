@@ -28,6 +28,7 @@ PING = "ping"
 PONG = "pong"
 STATUS = "status"  # {t, status}
 BYE = "bye"
+PEERS = "peers"  # {t, list: [{id, port, addrs}]}  otros colegas con los que estoy conectado
 
 # Chat (fase 2)
 CHAT = "chat"  # {t, mid, ts, text, reply?: {mid, by, text}}

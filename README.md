@@ -34,10 +34,20 @@ uv run pytest
    carpeta de datos del perfil). La huella `XXXX-XXXX-XXXX-XXXX` permite verificar
    a un colega.
 2. **Descubrimiento**: mDNS (`_lanspeak._tcp.local.`) + broadcast UDP firmado
-   en el puerto 45454 como respaldo.
-3. **Conexión**: TCP con handshake de desafío firmado; solo el peer con ID menor
-   inicia la conexión. Ping/pong cada 5 s para latencia y detección de caídas.
-4. Si el descubrimiento está bloqueado, se puede conectar a mano con `IP:puerto`.
+   en el puerto 45454 como respaldo. El anuncio también se envía directamente a
+   quien acaba de aparecer y a las últimas IP conocidas de los colegas (redes que
+   filtran broadcast y multicast).
+3. **Conexión**: TCP con handshake de desafío firmado; inicia la conexión el peer
+   con ID menor y, si a los 6 s no lo ha hecho, el otro. Ping/pong cada 5 s para
+   latencia y detección de caídas.
+4. **Reconexión**: si la conexión se cae se reintenta sola (1, 2, 4… hasta 30 s
+   entre intentos) mientras el colega siga a la vista. Si cambia la red del equipo
+   (se arrancó sin wifi, otra red, vuelta de suspensión) se rehace el
+   descubrimiento y se reintenta al momento.
+5. **Colegas de mis colegas**: cada uno cuenta a los demás con quién está
+   conectado, así que dos equipos que no se descubren entre sí se encuentran si
+   comparten un tercero.
+6. Si el descubrimiento está bloqueado, se puede conectar a mano con `IP:puerto`.
 
 ## Chat (fase 2)
 

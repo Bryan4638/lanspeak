@@ -2,17 +2,24 @@
 
 Flujo:
 1. Discovery avisa de que existe un peer (id, IPs, puerto).
-2. Para no abrir dos conexiones, solo conecta el lado con el peer_id menor.
+2. Para no abrir dos conexiones, conecta el lado con el peer_id menor. Si pasados
+   unos segundos no lo ha hecho (no nos ve, su red filtra el descubrimiento...),
+   conecta el otro lado.
 3. Handshake con desafío firmado (Ed25519): cada lado demuestra que posee la
    clave privada de su ID. Así nadie puede hacerse pasar por otro colega.
    En el mismo handshake se intercambian claves X25519 efímeras (firmadas) y a
    partir de ahí todo el tráfico va cifrado de extremo a extremo (ver session.py).
 4. Conexión viva con ping/pong (mide latencia y detecta caídas).
+5. Si se cae, se reintenta mientras el colega siga a la vista (1, 2, 4... hasta
+   30 s entre intentos), y de inmediato cuando cambia la red del equipo.
+6. Cada colega cuenta a los demás con quién está conectado: así se encuentran
+   dos equipos que no se ven entre sí pero comparten un tercero.
 """
 
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import logging
 import os
 import time
@@ -32,7 +39,17 @@ AUTH_CONTEXT = b"lanspeak-auth-v2:"
 PING_INTERVAL = 5.0
 CONN_TIMEOUT = 15.0
 HANDSHAKE_TIMEOUT = 5.0
-RECONNECT_DELAY = 3.0
+DIAL_TIMEOUT = 3.0      # abrir el TCP con una dirección
+DIAL_STAGGER = 0.25     # ventaja de cada dirección antes de probar también la siguiente
+RETRY_MIN = 1.0         # primer reintento tras una caída...
+RETRY_MAX = 30.0        # ...y tope de la espera, que se duplica en cada intento
+FALLBACK_GRACE = 6.0    # lo que espera el lado de id mayor antes de conectar él
+FRESH = 8.0             # una conexión con tráfico más reciente que esto está viva
+PROBE_TIMEOUT = 5.0     # tras un cambio de red: plazo para que conteste cada conexión
+SUPERVISE_INTERVAL = 1.0
+HINT_TTL = 90.0         # cuánto se insiste con un colega del que solo tenemos una pista
+MAX_TARGETS = 256
+MAX_ADDRS = 4
 
 
 @dataclass
@@ -58,6 +75,18 @@ class PeerState:
         return self.discovered or self.connected
 
 
+@dataclass
+class _Target:
+    """Un colega con el que queremos estar conectados y cómo llegar a él."""
+
+    addrs: list[str]
+    port: int
+    since: float                    # desde cuándo lo queremos y no lo tenemos
+    next_at: float = 0.0            # próximo intento
+    delay: float = RETRY_MIN        # espera tras ese intento
+    expires: float | None = None    # las pistas caducan; lo descubierto, no
+
+
 class Connection:
     def __init__(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter,
                  peer_id: str, name: str, outgoing: bool, session: Session) -> None:
@@ -70,6 +99,8 @@ class Connection:
         self.last_rx = time.monotonic()
         self.latency_ms: int | None = None
         self.status = "online"
+        self.listen_port = 0  # puerto TCP en el que escucha el otro lado (0 = no lo dijo)
+        self.said_bye = False
         self._lock = asyncio.Lock()
 
     @property
@@ -93,6 +124,14 @@ class Connection:
         except Exception:
             pass
 
+    def abort(self) -> None:
+        """Corta ya, sin esperar a vaciar lo pendiente: para conexiones muertas, donde
+        un cierre normal se queda esperando a un colega que no va a contestar."""
+        try:
+            self.writer.transport.abort()
+        except Exception:
+            pass
+
 
 Listener = Callable[[PeerState], None]
 MessageHandler = Callable[[str, dict[str, Any]], Awaitable[None] | None]
@@ -110,6 +149,8 @@ class PeerManager:
         self.peers: dict[str, PeerState] = {}
         self.connections: dict[str, Connection] = {}
         self._connecting: set[str] = set()
+        self._targets: dict[str, _Target] = {}
+        self._stopping = False
         self._tasks: set[asyncio.Task] = set()
 
         self._on_update: list[Listener] = []
@@ -149,12 +190,15 @@ class PeerManager:
         return self._port
 
     async def start(self) -> None:
+        self._stopping = False
         self._server = await asyncio.start_server(self._handle_incoming, self._host, self._port)
         self._port = self._server.sockets[0].getsockname()[1]
         log.info("Escuchando TCP en puerto %d", self._port)
         self._spawn(self._keepalive_loop())
+        self._spawn(self._supervise_loop())
 
     async def stop(self) -> None:
+        self._stopping = True  # que el supervisor no reconecte mientras nos despedimos
         for conn in list(self.connections.values()):
             try:
                 await asyncio.wait_for(conn.send({"t": protocol.BYE}), 0.5)
@@ -199,9 +243,15 @@ class PeerManager:
         p.address = d.addresses[0] if d.addresses else p.address
         p.discovered = True
         self._emit(p)
-        self._maybe_connect(d.peer_id, d.addresses, d.port)
+        self._want(d.peer_id, d.addresses, d.port)
 
     def peer_lost(self, peer_id: str) -> None:
+        t = self._targets.get(peer_id)
+        if t:
+            if peer_id in self.connections:
+                t.expires = time.monotonic() + HINT_TTL  # si luego se cae, insistir un rato
+            else:
+                del self._targets[peer_id]
         p = self.peers.get(peer_id)
         if p:
             p.discovered = False
@@ -211,47 +261,147 @@ class PeerManager:
         """Conexión directa por IP (si el descubrimiento está bloqueado)."""
         self._spawn(self._connect([host], port, expected_id=None))
 
-    def _maybe_connect(self, peer_id: str, addrs: list[str], port: int) -> None:
-        if peer_id in self.connections or peer_id in self._connecting or not port:
+    def network_changed(self) -> None:
+        """La red del equipo cambió (otra wifi, cable, volver de suspensión): reintentar
+        ya con todos y comprobar las conexiones abiertas, que pueden haber muerto en
+        silencio (seguían atadas a la IP anterior)."""
+        now = time.monotonic()
+        for t in self._targets.values():
+            t.next_at, t.delay = now, RETRY_MIN
+        if self.connections:
+            self._spawn(self._probe_all())
+        self._supervise()
+
+    # ---------------------------------------------------- a quién conectarse
+    def _want(self, peer_id: str, addrs: list[str], port: int, ttl: float | None = None) -> None:
+        """Apunta que queremos estar conectados con este colega. `ttl`: es solo una
+        pista (de otro colega, o una conexión manual) y caduca si no hay suerte."""
+        now = time.monotonic()
+        t = self._targets.get(peer_id)
+        if t is None:
+            if len(self._targets) >= MAX_TARGETS:
+                return
+            self._targets[peer_id] = _Target(list(addrs)[:MAX_ADDRS], port, since=now, next_at=now,
+                                             delay=RETRY_MIN, expires=now + ttl if ttl else None)
+        else:
+            if ttl is None:
+                t.expires = None
+            elif t.expires is not None:
+                t.expires = now + ttl
+            if (port and port != t.port) or any(a not in t.addrs for a in addrs):
+                # dirección o puerto nuevos (cambió de red, reinició): probar ya, lo nuevo primero
+                t.port = port or t.port
+                t.addrs = list(dict.fromkeys([*addrs, *t.addrs]))[:MAX_ADDRS]
+                t.next_at, t.delay = now, RETRY_MIN
+        self._supervise()
+
+    def _supervise(self) -> None:
+        """Intenta conectar con cada colega buscado que no tengamos. Entre intentos
+        fallidos la espera se duplica (hasta RETRY_MAX): no hay que rendirse nunca,
+        pero tampoco machacar a un equipo apagado."""
+        if self._stopping:
             return
-        if self.identity.peer_id > peer_id:
-            return  # el otro lado (id menor) es quien conecta
-        self._spawn(self._connect(addrs, port, expected_id=peer_id))
+        now, me = time.monotonic(), self.identity.peer_id
+        for pid, t in list(self._targets.items()):
+            if pid in self.connections or pid in self._connecting:
+                continue
+            if t.expires is not None and now > t.expires:
+                del self._targets[pid]
+                continue
+            if now < t.next_at or not t.port or not t.addrs:
+                continue
+            if me > pid and now - t.since < FALLBACK_GRACE:
+                continue  # le toca al otro lado (id menor); si no llega, lo haremos nosotros
+            t.next_at = now + t.delay
+            t.delay = min(t.delay * 2, RETRY_MAX)
+            self._spawn(self._connect(list(t.addrs), t.port, expected_id=pid))
+
+    async def _supervise_loop(self) -> None:
+        while True:
+            await asyncio.sleep(SUPERVISE_INTERVAL)
+            self._supervise()
+
+    async def _probe_all(self) -> None:
+        conns, t0 = list(self.connections.values()), time.monotonic()
+        for conn in conns:
+            self._spawn(self._ping(conn, t0))
+        await asyncio.sleep(PROBE_TIMEOUT)
+        for conn in conns:
+            if conn.last_rx < t0 and self.connections.get(conn.peer_id) is conn:
+                log.info("Sin respuesta de %s tras el cambio de red: se reconecta", conn.name)
+                conn.abort()
 
     # ----------------------------------------------------------- handshake
     async def _connect(self, addrs: list[str], port: int, expected_id: str | None) -> None:
+        """Abre el TCP con todas las direcciones casi a la vez y se queda con la primera
+        que conteste. Un colega con varias redes (wifi y cable, adaptadores virtuales)
+        anuncia direcciones a las que no llegamos: de una en una, cada una costaba
+        DIAL_TIMEOUT antes de probar la buena."""
         key = expected_id or f"{addrs}:{port}"
         if key in self._connecting:
             return
         self._connecting.add(key)
+        queue = list(dict.fromkeys(addrs))
+        dials: dict[asyncio.Task, str] = {}
         try:
-            for host in addrs:
-                try:
-                    reader, writer = await asyncio.wait_for(asyncio.open_connection(host, port), 3.0)
-                except (OSError, asyncio.TimeoutError):
-                    continue
-                try:
-                    conn = await asyncio.wait_for(self._handshake_out(reader, writer), HANDSHAKE_TIMEOUT)
-                except Exception as e:
-                    log.warning("Handshake saliente con %s falló: %s", host, e)
-                    writer.close()
-                    continue
-                if expected_id and conn.peer_id != expected_id:
-                    log.warning("%s respondió con un ID distinto al anunciado", host)
-                    await conn.close()
-                    continue
-                self._register(conn, manual=expected_id is None)
-                return
+            while queue or dials:
+                if expected_id and expected_id in self.connections:
+                    return  # entretanto conectó el otro lado
+                if queue:
+                    host = queue.pop(0)
+                    dials[asyncio.ensure_future(self._open(host, port))] = host
+                done, _ = await asyncio.wait(dials, timeout=DIAL_STAGGER if queue else None,
+                                             return_when=asyncio.FIRST_COMPLETED)
+                for task in done:
+                    host, link = dials.pop(task), task.result()
+                    if link and await self._shake(link, host, port, expected_id):
+                        return
         finally:
+            for task in dials:  # las que sobran
+                if task.done() and not task.cancelled() and task.result():
+                    task.result()[1].close()
+                task.cancel()
             self._connecting.discard(key)
 
-    async def _handshake_out(self, reader, writer) -> Connection:
+    @staticmethod
+    async def _open(host: str, port: int):
+        try:
+            return await asyncio.wait_for(asyncio.open_connection(host, port), DIAL_TIMEOUT)
+        except (OSError, asyncio.TimeoutError):
+            return None
+
+    async def _shake(self, link, host: str, port: int, expected_id: str | None) -> bool:
+        """Handshake sobre un TCP ya abierto; si sale bien, registra la conexión."""
+        reader, writer = link
+        try:
+            conn = await asyncio.wait_for(self._handshake_out(reader, writer, port), HANDSHAKE_TIMEOUT)
+        except Exception as e:
+            log.debug("Handshake saliente con %s falló: %s", host, e)
+            writer.close()
+            return False
+        except BaseException:
+            writer.close()
+            raise
+        if expected_id and conn.peer_id != expected_id:
+            log.warning("%s respondió con un ID distinto al anunciado", host)
+            await conn.close()
+            return False
+        t = self._targets.get(conn.peer_id)
+        if t and host in t.addrs:  # la que funcionó, la primera la próxima vez
+            t.addrs.remove(host)
+            t.addrs.insert(0, host)
+        self._register(conn, manual=expected_id is None)
+        if expected_id is None:  # manual: si se cae, insistir un rato en la misma dirección
+            self._want(conn.peer_id, [host], port, ttl=HINT_TTL)
+        return True
+
+    async def _handshake_out(self, reader, writer, port: int = 0) -> Connection:
         my_nonce = os.urandom(32)
         eph = EphemeralKey()
         await protocol.write_frame(writer, {
             "t": protocol.HELLO, "v": config.PROTOCOL_VERSION,
             "id": self.identity.peer_id, "name": self.name, "status": self.status,
-            "nonce": my_nonce, "eph": eph.public,
+            "nonce": my_nonce, "eph": eph.public, "port": self._port,
         })
         ack = await protocol.read_frame(reader)
         if ack.get("t") != protocol.HELLO_ACK:
@@ -266,6 +416,7 @@ class PeerManager:
         session = eph.derive(their_eph, initiator=True)
         conn = Connection(reader, writer, their_id, str(ack.get("name", "?")), outgoing=True, session=session)
         conn.status = str(ack.get("status", "online"))
+        conn.listen_port = port
         return conn
 
     async def _handshake_in(self, reader, writer, hello: dict) -> Connection:
@@ -274,13 +425,20 @@ class PeerManager:
         their_id = str(hello["id"])
         if their_id == self.identity.peer_id:
             raise protocol.ProtocolError("conexión con uno mismo")
+        if their_id > self.identity.peer_id:
+            # Conecta quien no le tocaba (id mayor): vale como respaldo, pero no si ya
+            # estamos conectando nosotros o tenemos una conexión viva; así, cuando los
+            # dos lados lo intentan a la vez, ambos se quedan con la misma.
+            old = self.connections.get(their_id)
+            if their_id in self._connecting or (old and time.monotonic() - old.last_rx < FRESH):
+                raise protocol.ProtocolError("ya hay una conexión con ese colega")
         their_eph = bytes(hello["eph"])
         my_nonce = os.urandom(32)
         eph = EphemeralKey()
         await protocol.write_frame(writer, {
             "t": protocol.HELLO_ACK, "v": config.PROTOCOL_VERSION,
             "id": self.identity.peer_id, "name": self.name, "status": self.status,
-            "nonce": my_nonce, "eph": eph.public,
+            "nonce": my_nonce, "eph": eph.public, "port": self._port,
             "sig": self.identity.sign(AUTH_CONTEXT + hello["nonce"] + their_eph + eph.public),
         })
         auth = await protocol.read_frame(reader)
@@ -291,6 +449,8 @@ class PeerManager:
         session = eph.derive(their_eph, initiator=False)
         conn = Connection(reader, writer, their_id, str(hello.get("name", "?")), outgoing=False, session=session)
         conn.status = str(hello.get("status", "online"))
+        port = hello.get("port")
+        conn.listen_port = port if isinstance(port, int) and 0 < port < 65536 else 0
         return conn
 
     async def _handle_incoming(self, reader, writer) -> None:
@@ -320,19 +480,65 @@ class PeerManager:
     def _register(self, conn: Connection, manual: bool = False) -> None:
         old = self.connections.get(conn.peer_id)
         if old:
-            # Ya había una (carrera entre ambos lados): nos quedamos con la nueva.
-            self._spawn(old.close())
+            # Ya había una: el otro lado perdió la suya (nosotros aún no lo habíamos
+            # notado) y ha vuelto a conectar. Nos quedamos con la nueva, y para los
+            # servicios cuenta como caída y reconexión: él ya dio por perdidas salas,
+            # llamadas y avisos pendientes, así que hay que volver a sincronizar.
+            old.abort()
+            prev = self.peers.get(conn.peer_id)
+            if prev and prev.connected:
+                prev.connected = False
+                for cb in self._on_update:
+                    cb(prev)
         self.connections[conn.peer_id] = conn
         p = self.peers.get(conn.peer_id) or PeerState(conn.peer_id, conn.name)
         self.peers[conn.peer_id] = p
         p.name = conn.name
         p.status = conn.status
         p.address = conn.remote_host or p.address
+        p.port = conn.listen_port or p.port
         p.connected = True
         p.manual = p.manual or manual
+        t = self._targets.get(conn.peer_id)
+        if t:
+            t.delay = RETRY_MIN
         log.info("Conectado con %s (%s)", p.name, p.fingerprint)
         self._emit(p)
         self._spawn(self._read_loop(conn))
+        self._spawn(self._share_peers(conn))
+
+    # ------------------------------------------------- colegas de mis colegas
+    @staticmethod
+    def _entry(conn: Connection) -> dict | None:
+        host = conn.remote_host
+        return {"id": conn.peer_id, "port": conn.listen_port, "addrs": [host]} if host and conn.listen_port else None
+
+    async def _share_peers(self, new: Connection) -> None:
+        """Al conectar con alguien: le digo con quién más estoy conectado, y a ellos
+        les digo cómo llegar a él. Dos equipos que no se descubren entre sí (wifi y
+        cable, descubrimiento filtrado...) se encuentran si comparten un colega."""
+        others = [c for c in self.connections.values() if c is not new]
+        entries = [e for c in others if (e := self._entry(c))]
+        if entries:
+            await self.send(new.peer_id, {"t": protocol.PEERS, "list": entries[:MAX_TARGETS]})
+        mine = self._entry(new)
+        if mine:
+            for c in others:
+                await self.send(c.peer_id, {"t": protocol.PEERS, "list": [mine]})
+
+    def _rx_peers(self, msg: dict[str, Any]) -> None:
+        entries = msg.get("list")
+        for e in entries[:MAX_TARGETS] if isinstance(entries, list) else []:
+            try:
+                pid, port = e["id"], e["port"]
+                addrs = [a for a in e["addrs"][:MAX_ADDRS] if ipaddress.ip_address(a).is_private]
+            except (KeyError, TypeError, ValueError):
+                continue
+            if (not isinstance(pid, str) or not isinstance(port, int) or not 0 < port < 65536 or not addrs
+                    or pid == self.identity.peer_id or pid in self.connections):
+                continue
+            # Solo es una pista: el handshake comprueba que quien contesta es ese colega
+            self._want(pid, addrs, port, ttl=HINT_TTL)
 
     async def _read_loop(self, conn: Connection) -> None:
         try:
@@ -366,7 +572,10 @@ class PeerManager:
                 p.name = str(msg.get("name", p.name))
                 p.status = str(msg.get("status", p.status))
                 self._emit(p)
+        elif t == protocol.PEERS:
+            self._rx_peers(msg)
         elif t == protocol.BYE:
+            conn.said_bye = True
             raise ConnectionError("bye")
         for h in self._handlers.get(t, []):
             try:
@@ -381,20 +590,21 @@ class PeerManager:
         if self.connections.get(conn.peer_id) is not conn:
             return  # fue reemplazada por otra conexión
         del self.connections[conn.peer_id]
+        t = self._targets.get(conn.peer_id)
+        if t:
+            if conn.said_bye and t.expires is not None:
+                del self._targets[conn.peer_id]  # cerró LanSpeak: no insistir con una pista
+            else:  # volver a intentarlo enseguida, y luego cada vez más espaciado
+                now = time.monotonic()
+                t.since, t.next_at, t.delay = now, now + RETRY_MIN, RETRY_MIN
+                if t.expires is not None:
+                    t.expires = now + HINT_TTL
         p = self.peers.get(conn.peer_id)
         if p:
             p.connected = False
             p.latency_ms = None
             log.info("Desconectado de %s", p.name)
             self._emit(p)
-            if p.discovered:
-                self._spawn(self._reconnect_later(p.peer_id))
-
-    async def _reconnect_later(self, peer_id: str) -> None:
-        await asyncio.sleep(RECONNECT_DELAY)
-        p = self.peers.get(peer_id)
-        if p and p.discovered and not p.connected:
-            self._maybe_connect(peer_id, [p.address], p.port)
 
     async def _keepalive_loop(self) -> None:
         while True:
@@ -403,12 +613,19 @@ class PeerManager:
             for conn in list(self.connections.values()):
                 if now - conn.last_rx > CONN_TIMEOUT:
                     log.info("Timeout con %s", conn.name)
-                    await conn.close()  # el read_loop terminará y hará _drop
-                    continue
-                try:
-                    await conn.send({"t": protocol.PING, "ts": now})
-                except Exception:
-                    await conn.close()
+                    conn.abort()  # el read_loop terminará y hará _drop
+                else:
+                    self._spawn(self._ping(conn, now))
+
+    async def _ping(self, conn: Connection, now: float) -> None:
+        """Cada ping va en su tarea: uno atascado (el otro lado no lee) no debe
+        retrasar los pings ni los timeouts de los demás colegas."""
+        try:
+            await asyncio.wait_for(conn.send({"t": protocol.PING, "ts": now}), PING_INTERVAL)
+        except asyncio.TimeoutError:
+            pass  # si está muerta, la cortará el timeout de recepción
+        except Exception:
+            conn.abort()
 
     def spawn(self, coro) -> None:
         """Lanza una tarea ligada al ciclo de vida del PeerManager."""

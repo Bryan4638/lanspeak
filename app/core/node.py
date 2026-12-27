@@ -101,6 +101,8 @@ class Node:
             on_peer=self.peers.peer_discovered, on_gone=self.peers.peer_lost,
         )
         self.discovery.status = self.status
+        self.discovery.on_network_change = self.peers.network_changed
+        self.discovery.known_hosts = lambda: [addr for _, _, addr, _ in self.db.known_peers() if addr]
         await self.discovery.start()
         await self.updates.start()
         self.hotkeys.set_enabled(self.db.get("hotkeys.enabled", "1") == "1")
