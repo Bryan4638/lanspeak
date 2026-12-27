@@ -12,40 +12,44 @@ Item {
     property string videoLayout: app.uiSetting("roomVideoLayout", "stack")
     function setVideoLayout(k) { videoLayout = k; app.setUiSetting("roomVideoLayout", k) }
     property bool videoPopped: false
+    readonly property bool canEdit: rooms.myRole === "owner" || rooms.myRole === "admin"
 
     ColumnLayout {
         anchors.fill: parent
         spacing: 0
 
-        // ------------------------- cabecera + participantes (una sola barra)
+        // ------------- cabecera: sala · participantes · controles (una barra fina)
         Rectangle {
+            id: header
             Layout.fillWidth: true
-            Layout.preferredHeight: 64 + participants.height + 16
-            gradient: Gradient {
-                GradientStop { position: 0; color: Theme.bg }
-                GradientStop { position: 0.35; color: "#15132A" }
-                GradientStop { position: 1; color: "#100F1C" }
-            }
+            Layout.preferredHeight: 64
+            color: Theme.bg
+            // ventana estrecha: no caben los avatares y «Salir» se queda en su icono
+            readonly property bool tight: width < 540
 
-            Item {
-                id: topRow
-                width: parent.width; height: 64
+            RowLayout {
+                anchors.fill: parent
+                anchors.leftMargin: 20; anchors.rightMargin: 16
+                spacing: 14
 
+                // ---- sala
                 Column {
-                    anchors.left: parent.left; anchors.leftMargin: 20
-                    anchors.right: topButtons.left; anchors.rightMargin: 12
-                    anchors.verticalCenter: parent.verticalCenter
+                    Layout.alignment: Qt.AlignVCenter
+                    Layout.preferredWidth: Math.max(titleRow.implicitWidth, metaRow.implicitWidth)
+                    Layout.minimumWidth: 110
+                    Layout.maximumWidth: 260
                     spacing: 2
+                    clip: true
                     Row {
-                        width: parent.width
+                        id: titleRow
                         spacing: 8
                         Icon {
                             name: rooms.myRoomLocked ? "lock" : "volume-2"
-                            size: 18; color: Theme.accent
+                            size: 17; color: Theme.accent
                             anchors.verticalCenter: parent.verticalCenter
                         }
                         Text {
-                            width: Math.min(implicitWidth, parent.width - 26)
+                            width: Math.min(implicitWidth, 260 - 25)
                             elide: Text.ElideRight
                             text: rooms.myRoomName
                             color: Theme.text
@@ -53,37 +57,108 @@ Item {
                         }
                     }
                     Row {
-                        width: parent.width
-                        spacing: 6
-                        clip: true
+                        id: metaRow
+                        spacing: 5
                         Text {
-                            text: (rooms.myRoomTopic !== "" ? rooms.myRoomTopic + "  ·  " : "")
-                                  + rooms.myRoomMembers.length + (rooms.myRoomMembers.length === 1 ? " persona" : " personas") + "  ·"
+                            width: Math.min(implicitWidth, 150)
+                            elide: Text.ElideRight
+                            text: (rooms.myRoomTopic !== "" ? rooms.myRoomTopic : rooms.myRoomMembers.length + (rooms.myRoomMembers.length === 1 ? " persona" : " personas")) + "  ·"
                             color: Theme.textMuted; font.pixelSize: 12
                         }
                         Icon { name: "shield-check"; size: 13; color: Theme.online; anchors.verticalCenter: parent.verticalCenter }
                         Text { text: "cifrado"; color: Theme.textMuted; font.pixelSize: 12 }
-                        Text { visible: rooms.voiceMode === "supernode" || rooms.voiceMode === "relay"; text: "·"; color: Theme.textMuted; font.pixelSize: 12 }
                         Icon {
-                            visible: rooms.voiceMode === "supernode" || rooms.voiceMode === "relay"
+                            id: mixIcon
+                            readonly property bool on: rooms.voiceMode === "supernode" || rooms.voiceMode === "relay"
+                            visible: on
                             name: "radio-tower"; size: 13; color: Theme.accent
                             anchors.verticalCenter: parent.verticalCenter
-                        }
-                        Text {
-                            visible: rooms.voiceMode === "supernode" || rooms.voiceMode === "relay"
-                            text: rooms.voiceMode === "supernode" ? "tu equipo mezcla la voz de la sala" : "voz mezclada por " + rooms.supernodeName
-                            color: Theme.textMuted; font.pixelSize: 12
+                            HoverHandler { id: mixHover }
+                            ToolTip.visible: mixHover.hovered
+                            ToolTip.text: rooms.voiceMode === "supernode" ? "Tu equipo mezcla la voz de la sala" : "Voz mezclada por " + rooms.supernodeName
                         }
                     }
                 }
 
+                Rectangle { visible: strip.fits > 0; Layout.alignment: Qt.AlignVCenter; width: 1; height: 28; color: Theme.border }
+
+                // ---- participantes: avatares en línea (el nombre sale al pasar el ratón)
+                Item {
+                    id: strip
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    readonly property int cell: 40
+                    readonly property var members: rooms.myRoomMembers
+                    // los que caben; si no caben todos, el último hueco es para «+N»
+                    readonly property int fits: Math.max(0, Math.floor(width / cell))
+                    readonly property int shown: members.length <= fits ? members.length : Math.max(0, fits - 1)
+                    readonly property int hidden: members.length - shown
+                    function hiddenNames() {
+                        const out = []
+                        for (let i = shown; i < members.length; i++) out.push(members[i].me ? "Tú" : members[i].name)
+                        return out.join(", ")
+                    }
+
+                    Row {
+                        anchors.verticalCenter: parent.verticalCenter
+                        spacing: 0
+                        Repeater {
+                            model: strip.shown
+                            Item {
+                                id: p
+                                required property int index
+                                readonly property var who: strip.members[index] || ({})
+                                // ¿habla? yo: transmitiendo; otros: llegan paquetes de su voz
+                                readonly property bool speaking: who.me ? voice.transmitting : rooms.speakingPeers.indexOf(who.peerId) >= 0
+                                width: strip.cell; height: strip.cell
+                                Rectangle {   // anillo: está hablando
+                                    anchors.centerIn: parent
+                                    width: 38; height: 38; radius: 19
+                                    color: "transparent"
+                                    border.width: 2; border.color: Theme.online
+                                    opacity: p.speaking ? 1 : 0
+                                    Behavior on opacity { NumberAnimation { duration: 100 } }
+                                }
+                                Avatar {
+                                    anchors.centerIn: parent
+                                    size: 30
+                                    name: p.who.name || ""; tint: p.who.color || Theme.accent; peerId: p.who.peerId || ""
+                                }
+                                Rectangle {   // silenciado / ensordecido
+                                    visible: !!(p.who.muted || p.who.deafened)
+                                    x: 23; y: 23; width: 15; height: 15; radius: 8
+                                    color: Theme.busy; border.width: 2; border.color: Theme.bg
+                                    Icon { anchors.centerIn: parent; name: p.who.deafened ? "headphone-off" : "mic-off"; size: 8; color: "white" }
+                                }
+                                HoverHandler { id: pHover }
+                                ToolTip.visible: pHover.hovered
+                                ToolTip.delay: 250
+                                ToolTip.text: (p.who.me ? "Tú" : (p.who.name || ""))
+                                              + (p.who.deafened ? " · ensordecido" : p.who.muted ? " · silenciado" : p.speaking ? " · hablando" : "")
+                            }
+                        }
+                        Item {   // «+N»: los que no caben
+                            visible: strip.hidden > 0 && strip.fits > 0
+                            width: strip.cell; height: strip.cell
+                            Rectangle {
+                                anchors.centerIn: parent
+                                width: 30; height: 30; radius: 15
+                                color: Theme.surfaceAlt; border.color: Theme.border
+                                Text { anchors.centerIn: parent; text: "+" + strip.hidden; color: Theme.textMuted; font.pixelSize: 11; font.weight: Font.DemiBold }
+                            }
+                            HoverHandler { id: moreHover }
+                            ToolTip.visible: moreHover.hovered
+                            ToolTip.text: strip.hiddenNames()
+                        }
+                    }
+                }
+
+                // ---- controles
                 Row {
-                    id: topButtons
-                    anchors.right: parent.right; anchors.rightMargin: 16
-                    anchors.verticalCenter: parent.verticalCenter
-                    spacing: 8
+                    Layout.alignment: Qt.AlignVCenter
+                    spacing: 6
                     RoundIcon {
-                        size: 40
+                        size: 36
                         glyph: video.myVideo === "camera" ? "video" : "video-off"; lit: video.myVideo === "camera"
                         enabled: video.myVideo !== "" || video.slotsFree > 0
                         tip: video.myVideo === "camera" ? "Apagar cámara (Ctrl+Shift+V)"
@@ -92,7 +167,7 @@ Item {
                         onClicked: video.toggleCamera()
                     }
                     RoundIcon {
-                        size: 40
+                        size: 36
                         glyph: "monitor-up"; lit: video.myVideo === "screen"
                         enabled: video.myVideo !== "" || video.slotsFree > 0
                         tip: video.myVideo === "screen" ? "Dejar de compartir pantalla"
@@ -100,81 +175,27 @@ Item {
                         onClicked: video.toggleScreen()
                     }
                     RoundIcon {
-                        size: 40
+                        size: 36
                         glyph: voice.muted ? "mic-off" : "mic"; active: voice.muted
                         tip: voice.muted ? "Activar micrófono (Ctrl+Shift+M)" : "Silenciar (Ctrl+Shift+M)"
                         onClicked: voice.toggleMute()
                     }
                     RoundIcon {
-                        size: 40
+                        size: 36
                         glyph: voice.deafened ? "headphone-off" : "headphones"; active: voice.deafened
                         tip: "Ensordecer (Ctrl+Shift+D)"
                         onClicked: voice.toggleDeafen()
                     }
-                    Rectangle { width: 1; height: 26; color: Theme.border; anchors.verticalCenter: parent.verticalCenter }
-                    IconButton {
-                        visible: rooms.myRole === "owner" || rooms.myRole === "admin"
-                        icon_: "pencil"; text: ""; implicitWidth: 40; tip: "Editar sala"
-                        onClicked: view.editRequested(rooms.myRoomId)
+                    Item { width: 4; height: 1 }
+                    RoundIcon {
+                        id: moreBtn
+                        objectName: "roomMore"
+                        size: 36
+                        glyph: "ellipsis"
+                        tip: "Más: modo compacto, vaciar chat" + (view.canEdit ? ", editar sala" : "")
+                        onClicked: roomActions.popup(moreBtn, moreBtn.width - 210, moreBtn.height + 6)
                     }
-                    IconButton {
-                        icon_: "trash-2"; text: ""; implicitWidth: 40
-                        enabled: list.count > 0
-                        tip: enabled ? "Vaciar chat: borra los mensajes de la sala solo en este equipo" : "No hay mensajes que borrar"
-                        onClicked: confirmClear.askRoom(rooms.myRoomId, rooms.myRoomName)
-                    }
-                    IconButton { icon_: "shrink"; text: ""; implicitWidth: 40; tip: "Modo compacto: ventana pequeña siempre encima"
-                                 onClicked: win.enterCompact(true) }
-                    IconButton { icon_: "log-out"; text: "Salir"; onClicked: rooms.leave() }
-                }
-            }
-
-            // Participantes
-            Flow {
-                id: participants
-                anchors.left: parent.left; anchors.leftMargin: 16
-                anchors.right: parent.right; anchors.rightMargin: 16
-                anchors.top: topRow.bottom
-                spacing: 10
-
-                Repeater {
-                    model: rooms.myRoomMembers
-                    Item {
-                        id: p
-                        required property var modelData
-                        // ¿habla? yo: transmitiendo; otros: llegan paquetes de su voz
-                        property bool speaking: modelData.me ? voice.transmitting : rooms.speakingPeers.indexOf(modelData.peerId) >= 0
-                        width: 72; height: 78
-                        Rectangle {
-                            anchors.horizontalCenter: parent.horizontalCenter
-                            y: 0
-                            width: 56; height: 56; radius: 28
-                            color: "transparent"
-                            border.width: 3; border.color: Theme.online
-                            opacity: p.speaking ? 1 : 0
-                            Behavior on opacity { NumberAnimation { duration: 100 } }
-                        }
-                        Avatar {
-                            anchors.horizontalCenter: parent.horizontalCenter
-                            y: 4; size: 48
-                            name: p.modelData.name; tint: p.modelData.color; peerId: p.modelData.peerId
-                        }
-                        Rectangle {
-                            visible: p.modelData.muted || p.modelData.deafened
-                            x: 44; y: 36; width: 20; height: 20; radius: 10
-                            color: Theme.busy
-                            Icon { anchors.centerIn: parent; name: p.modelData.deafened ? "headphone-off" : "mic-off"; size: 12; color: "white" }
-                        }
-                        Text {
-                            anchors.horizontalCenter: parent.horizontalCenter
-                            y: 60
-                            width: 72
-                            horizontalAlignment: Text.AlignHCenter
-                            elide: Text.ElideRight
-                            text: p.modelData.me ? "Tú" : p.modelData.name
-                            color: Theme.text; font.pixelSize: 12
-                        }
-                    }
+                    IconButton { icon_: "log-out"; text: header.tight ? "" : "Salir"; implicitHeight: 36; tip: "Salir de la sala"; onClicked: rooms.leave() }
                 }
             }
             Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Theme.border }
@@ -357,6 +378,17 @@ Item {
     ReactionPopup {
         id: reactPopup
         onPicked: (mid, e) => rooms.react(mid, e)
+    }
+    // Acciones poco frecuentes de la sala (botón «⋯» de la cabecera)
+    Menu {
+        id: roomActions
+        objectName: "roomActions"
+        background: Rectangle { implicitWidth: 210; color: Theme.surfaceAlt; radius: Theme.radius; border.color: Theme.border }
+        MItem { text: "Modo compacto"; glyph: "shrink"; onTriggered: win.enterCompact(true) }
+        MItem { text: "Editar sala…"; glyph: "pencil"; visible: view.canEdit; height: visible ? implicitHeight : 0
+                onTriggered: view.editRequested(rooms.myRoomId) }
+        MItem { text: "Vaciar chat…"; glyph: "trash-2"; enabled: list.count > 0; opacity: enabled ? 1 : 0.45
+                onTriggered: confirmClear.askRoom(rooms.myRoomId, rooms.myRoomName) }
     }
     Menu {
         id: msgMenu
