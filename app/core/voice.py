@@ -203,9 +203,10 @@ class CallManager:
             s.auto_gain = agc
         self.processor.reconfigure(s.noise_suppression, s.echo_cancellation, s.auto_gain)
 
-    def open_audio(self, on_capture, pull):
+    def open_audio(self, on_capture, pull, what: str = "el audio"):
         """Abre micro/altavoz pasando por el procesado (ruido, eco, ganancia).
-        Lo usan las llamadas, la voz de sala y la prueba de micro."""
+        Lo usan las llamadas, la voz de sala y la prueba de micro. No espera: los
+        dispositivos se abren en segundo plano y, si fallan, se avisa con on_error."""
         proc = self.processor
 
         def cap(pcm: np.ndarray) -> None:
@@ -218,10 +219,15 @@ class CallManager:
 
         audio = self._audio_factory(cap if on_capture else None, play if pull else None,
                                     self.settings.input_device, self.settings.output_device)
+
+        def ready() -> None:  # ya abiertos: alinear la cancelación de eco con su latencia
+            lat = getattr(audio, "latency_ms", 0) or 0
+            if isinstance(lat, (int, float)) and lat > 0:
+                proc.set_delay(lat + 10)
+        audio.on_ready = ready
+        audio.on_error = lambda msg: self._error(f"No se pudo abrir {what}: {msg}")
         audio.start()
-        lat = getattr(audio, "latency_ms", 0) or 0
-        if isinstance(lat, (int, float)) and lat > 0:
-            proc.set_delay(lat + 10)
+        ready()  # por si la fuente abre al momento (pruebas)
         return audio
 
     def start_mic_test(self) -> bool:
@@ -229,7 +235,7 @@ class CallManager:
         if self._test_audio or self._audio:
             return True
         try:
-            self._test_audio = self.open_audio(self._on_capture_test, None)
+            self._test_audio = self.open_audio(self._on_capture_test, None, "el micrófono")
             return True
         except Exception as e:
             self._test_audio = None
