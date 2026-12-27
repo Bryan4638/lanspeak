@@ -3,6 +3,7 @@ Avatar 1.0 Avatar.qml
 StatusDot 1.0 StatusDot.qml
 PeerDelegate 1.0 PeerDelegate.qml
 IconButton 1.0 IconButton.qml
+JumpToEnd 1.0 JumpToEnd.qml
 ChatView 1.0 ChatView.qml
 MessageBubble 1.0 MessageBubble.qml
 CallPanel 1.0 CallPanel.qml

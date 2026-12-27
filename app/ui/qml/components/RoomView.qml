@@ -314,10 +314,19 @@ Item {
                             msgMenu.popup()
                         }
                     }
-                    onCountChanged: Qt.callLater(positionViewAtEnd)
+                    // Las alturas de los mensajes se estiman: a la primera se queda corto y a la
+                    // segunda llega al último mensaje entero.
+                    function toEnd() { positionViewAtEnd(); Qt.callLater(positionViewAtEnd) }
+                    onCountChanged: Qt.callLater(toEnd)
                     Connections {
                         target: roomMessagesModel
-                        function onModelReset() { Qt.callLater(list.positionViewAtEnd) }
+                        function onModelReset() { Qt.callLater(list.toEnd) }
+                    }
+                    JumpToEnd {
+                        objectName: "jumpToEnd"
+                        view: list
+                        anchors.right: parent.right; anchors.rightMargin: 18
+                        anchors.bottom: parent.bottom; anchors.bottomMargin: 14
                     }
                     Text {
                         anchors.centerIn: parent
