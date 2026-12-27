@@ -39,6 +39,7 @@ from nacl.exceptions import CryptoError
 from nacl.secret import SecretBox
 
 from app.core import protocol
+from app.core.avatars import clean_room_icon
 from app.core.chat import make_reply, parse_reply, valid_emoji
 from app.core.identity import Identity, verify
 from app.core.peers import PeerManager, PeerState
@@ -48,6 +49,8 @@ log = logging.getLogger(__name__)
 
 LOBBY_ID = "lobby"
 LOBBY_NAME = "Sala general"
+# La sala general no tiene dueño, así que nadie puede cambiarle el icono: lleva este.
+LOBBY_ICON = {"type": "icon", "color": "#7C5CFF", "emoji": "", "icon": "users", "hash": ""}
 MAX_NAME = 40
 MAX_TOPIC = 200
 MAX_OPS_PER_SYNC = 5000
@@ -121,6 +124,8 @@ class Room:
     banned: set[str] = field(default_factory=set)
     order: tuple = (0, "", "")
     deleted: bool = False
+    icon: dict | None = None   # emoji, icono o foto (formato de avatars.py); None = el de por defecto
+    icon_by: str = ""          # quién lo puso (a quien pedirle la foto primero)
 
     @property
     def has_password(self) -> bool:
@@ -138,7 +143,7 @@ class RoomState:
     """Estado derivado de las operaciones (función pura de ellas)."""
 
     def __init__(self) -> None:
-        self.rooms: dict[str, Room] = {LOBBY_ID: Room(LOBBY_ID, LOBBY_NAME, None, None)}
+        self.rooms: dict[str, Room] = {LOBBY_ID: Room(LOBBY_ID, LOBBY_NAME, None, None, icon=dict(LOBBY_ICON))}
 
     # ----------------------------------------------------------- consultas
     def alive(self, room_id: str | None) -> Room | None:
@@ -206,6 +211,7 @@ class RoomState:
             topic=str(d.get("topic", ""))[:MAX_TOPIC],
             max_users=max(0, min(500, int(d.get("max", 0) or 0))),
             pw_salt=salt, pw_check=check, order=op.order,
+            icon=clean_room_icon(d.get("icon")), icon_by=a,
         )
 
     def _op_room_update(self, op: Op, d: dict, a: str) -> None:
@@ -218,6 +224,8 @@ class RoomState:
             r.topic = str(d["topic"])[:MAX_TOPIC]
         if "max" in d:
             r.max_users = max(0, min(500, int(d["max"] or 0)))
+        if "icon" in d:  # None (o algo no válido) = volver al icono por defecto
+            r.icon, r.icon_by = clean_room_icon(d["icon"]), a
         if "salt" in d and "check" in d and (d["salt"] is None) == (d["check"] is None):
             r.pw_salt, r.pw_check = d["salt"], d["check"]
         if "parent" in d:
@@ -431,12 +439,14 @@ class RoomsService:
 
     # ========================================================= acciones
     async def create_room(self, name: str, parent: str | None = None, topic: str = "",
-                          max_users: int = 0, password: str = "") -> str:
+                          max_users: int = 0, password: str = "", icon: dict | None = None) -> str:
         if not _clean_name(name):
             raise RoomError("El nombre no puede estar vacío")
         if parent and ROLE_RANK[self.role(parent)] < ROLE_RANK["admin"]:
             raise RoomError("Necesitas ser admin de la sala padre para crear subsalas")
         data: dict = {"name": name, "parent": parent, "topic": topic, "max": max_users}
+        if clean_room_icon(icon):
+            data["icon"] = clean_room_icon(icon)
         if password:
             loop = asyncio.get_running_loop()
             data["salt"], data["check"] = await loop.run_in_executor(None, new_password_fields, password)
@@ -450,9 +460,13 @@ class RoomsService:
 
     async def update_room(self, room_id: str, *, name: str | None = None, topic: str | None = None,
                           max_users: int | None = None, password: str | None = None,
-                          remove_password: bool = False) -> None:
+                          remove_password: bool = False, icon: Any = ...) -> None:
+        """`icon`: un icono (formato de avatars.py), None para quitarlo, o sin indicar
+        para dejarlo como está."""
         self._require(room_id, "admin")
         data: dict = {"room": room_id}
+        if icon is not ...:
+            data["icon"] = clean_room_icon(icon)
         if name is not None:
             data["name"] = name
         if topic is not None:

@@ -25,7 +25,7 @@ Item {
             Layout.preferredHeight: 64
             color: Theme.bg
             // ventana estrecha: no caben los avatares y «Salir» se queda en su icono
-            readonly property bool tight: width < 540
+            readonly property bool tight: width < 560
 
             RowLayout {
                 anchors.fill: parent
@@ -33,6 +33,12 @@ Item {
                 spacing: 14
 
                 // ---- sala
+                RoomIcon {
+                    Layout.alignment: Qt.AlignVCenter
+                    Layout.rightMargin: -4
+                    roomId: rooms.myRoomId
+                    size: 36; locked: rooms.myRoomLocked; active: true
+                }
                 Column {
                     Layout.alignment: Qt.AlignVCenter
                     Layout.preferredWidth: Math.max(titleRow.implicitWidth, metaRow.implicitWidth)
@@ -43,13 +49,8 @@ Item {
                     Row {
                         id: titleRow
                         spacing: 8
-                        Icon {
-                            name: rooms.myRoomLocked ? "lock" : "volume-2"
-                            size: 17; color: Theme.accent
-                            anchors.verticalCenter: parent.verticalCenter
-                        }
                         Text {
-                            width: Math.min(implicitWidth, 260 - 25)
+                            width: Math.min(implicitWidth, 260)
                             elide: Text.ElideRight
                             text: rooms.myRoomName
                             color: Theme.text

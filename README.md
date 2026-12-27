@@ -231,6 +231,8 @@ Iconos de la interfaz: [Lucide](https://lucide.dev) (licencia ISC, en
   desactivar (Ajustes › Privacidad).
 - **Avatares**: inicial, emoji o icono sobre un color, o una foto (se envía una
   vez por su hash y se guarda en caché).
+- **Iconos de sala**: al crear o editar una sala se le puede poner un emoji, un
+  icono o una foto (lo cambian sus admins). La Sala general lleva uno fijo.
 - **Modo compacto** en llamada o sala: ventana pequeña siempre encima con quién
   habla y los controles de voz; sale sola al minimizar durante una llamada.
 - **Vídeos mientras se descargan**: «Reproducir» abre el vídeo en VLC (o el

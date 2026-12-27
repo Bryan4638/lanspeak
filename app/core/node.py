@@ -83,6 +83,9 @@ class Node:
         self.pokes = PokeService(self.peers, self.chat)
         self.updates = UpdateService(self.peers, self.db, settings.data_dir / "updates")
         self.avatars = AvatarService(self.peers, self.db, settings.data_dir / "avatars")
+        # Fotos de los iconos de sala: se sirven a quien las pida y se piden las que falten
+        self.avatars.shared_hashes = self._room_photo_hashes
+        self.rooms.on_changed.append(self._fetch_room_photos)
         self.set_read_receipts(self.db.get("privacy.read_receipts", "1") == "1", save=False)
 
     def set_read_receipts(self, on: bool, save: bool = True) -> None:
@@ -90,6 +93,15 @@ class Node:
         self.chat.send_read_receipts = self.rooms.send_read_receipts = on
         if save:
             self.db.set("privacy.read_receipts", "1" if on else "0")
+
+    def _room_photo_hashes(self) -> set[str]:
+        return {r.icon["hash"] for r in self.rooms.state.rooms.values()
+                if not r.deleted and r.icon and r.icon["type"] == "photo"}
+
+    def _fetch_room_photos(self) -> None:
+        for r in self.rooms.state.rooms.values():
+            if not r.deleted and r.icon and r.icon["type"] == "photo":
+                self.avatars.want(r.icon["hash"], (r.icon_by,))
 
     async def clear_chat(self, peer_id: str) -> int:
         """Vacía la conversación privada con ese colega (solo en este equipo). Devuelve
@@ -119,6 +131,7 @@ class Node:
         self.discovery.known_hosts = lambda: [addr for _, _, addr, _ in self.db.known_peers() if addr]
         await self.discovery.start()
         await self.updates.start()
+        self._fetch_room_photos()
         self.hotkeys.set_enabled(self.db.get("hotkeys.enabled", "1") == "1")
         log.info("Nodo %s (%s) listo en %s:%d", self.nickname, self.identity.fingerprint,
                  ",".join(self.addresses), self.peers.port)

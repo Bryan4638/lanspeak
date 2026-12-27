@@ -61,12 +61,11 @@ ItemDelegate {
             anchors.centerIn: parent
             width: 28; height: 1; color: Theme.border
         }
-        Icon {
+        RoomIcon {
             visible: d.kind === "room"
             anchors.centerIn: parent
-            name: d.locked ? "lock" : (d.mine ? "volume-2" : "volume-1")
-            size: 17
-            color: d.mine ? Theme.accent : Theme.textMuted
+            roomId: d.kind === "room" ? d.roomId : ""
+            size: 24; locked: d.locked; active: d.mine
         }
         Item {
             visible: d.kind === "user"
@@ -121,10 +120,9 @@ ItemDelegate {
             x: 14 + d.depth * 18
             anchors.verticalCenter: parent.verticalCenter
             spacing: 7
-            Icon {
-                name: d.locked ? "lock" : (d.mine ? "volume-2" : "volume-1")
-                size: 15
-                color: d.mine ? Theme.accent : Theme.textMuted
+            RoomIcon {
+                roomId: d.kind === "room" ? d.roomId : ""
+                size: 22; locked: d.locked; active: d.mine
                 anchors.verticalCenter: parent.verticalCenter
             }
             Text {

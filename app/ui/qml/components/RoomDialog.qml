@@ -14,7 +14,7 @@ Popup {
     function create(parent_, parentName_) {
         editing = false; roomId = ""; parentId = parent_ || ""; parentName = parentName_ || ""
         nameField.text = ""; topicField.text = ""; maxSpin.value = 0; pwField.text = ""; removePw.checked = false
-        hadPassword = false; banned = []
+        hadPassword = false; banned = []; iconSpec = ""
         open(); nameField.forceActiveFocus()
     }
     function edit(id) {
@@ -23,9 +23,11 @@ Popup {
         editing = true; roomId = id; parentId = ""; parentName = ""
         nameField.text = info.name; topicField.text = info.topic; maxSpin.value = info.maxUsers
         pwField.text = ""; removePw.checked = false; hadPassword = info.locked; banned = info.banned
+        iconSpec = info.icon
         open(); nameField.forceActiveFocus()
     }
     property bool hadPassword: false
+    property string iconSpec: ""   // JSON del icono elegido ("" = el de por defecto)
 
     anchors.centerIn: Overlay.overlay
     width: 420
@@ -43,8 +45,37 @@ Popup {
             color: Theme.text; font.pixelSize: 18; font.weight: Font.Bold
             Layout.fillWidth: true; elide: Text.ElideRight
         }
-        Label_ { text: "NOMBRE"; Layout.topMargin: 4 }
-        ThemedField { id: nameField; Layout.fillWidth: true; maximumLength: 40; placeholderText: "Ej. Partidas, Estudio, Música…" }
+        Label_ { text: "ICONO Y NOMBRE"; Layout.topMargin: 4 }
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 10
+            Rectangle {   // el icono: pulsar para cambiarlo
+                id: iconBtn
+                objectName: "roomIconButton"
+                Layout.preferredWidth: 40; Layout.preferredHeight: 40
+                radius: 12
+                color: iconMa.containsMouse ? Theme.surfaceHover : Theme.surfaceAlt
+                border.color: Theme.border
+                RoomIcon {
+                    anchors.centerIn: parent
+                    size: pop.iconSpec !== "" ? 40 : 24
+                    override: (avatars.revision, rooms.iconLook(pop.iconSpec))
+                }
+                MouseArea { id: iconMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
+                            onClicked: iconPicker.openWith(pop.iconSpec) }
+                ToolTip.visible: iconMa.containsMouse
+                ToolTip.delay: 400
+                ToolTip.text: pop.iconSpec !== "" ? "Cambiar el icono de la sala" : "Poner un icono: emoji, icono o foto"
+            }
+            ThemedField { id: nameField; Layout.fillWidth: true; maximumLength: 40; placeholderText: "Ej. Partidas, Estudio, Música…" }
+        }
+        Text {
+            visible: pop.iconSpec !== ""
+            text: "Quitar el icono"
+            color: quitMa.containsMouse ? Theme.text : Theme.textMuted
+            font.pixelSize: 11; font.underline: true
+            MouseArea { id: quitMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: pop.iconSpec = "" }
+        }
         Label_ { text: "TEMA (OPCIONAL)" }
         ThemedField { id: topicField; Layout.fillWidth: true; maximumLength: 200; placeholderText: "De qué va la sala" }
 
@@ -118,12 +149,18 @@ Popup {
                 enabled: nameField.text.trim().length > 0 && !rooms.busy
                 onClicked: {
                     if (pop.editing)
-                        rooms.updateRoom(pop.roomId, nameField.text, topicField.text, maxSpin.value, pwField.text, removePw.checked)
+                        rooms.updateRoom(pop.roomId, nameField.text, topicField.text, maxSpin.value, pwField.text, removePw.checked, pop.iconSpec)
                     else
-                        rooms.createRoom(nameField.text, pop.parentId, topicField.text, maxSpin.value, pwField.text)
+                        rooms.createRoom(nameField.text, pop.parentId, topicField.text, maxSpin.value, pwField.text, pop.iconSpec)
                     pop.close()
                 }
             }
         }
+    }
+
+    RoomIconPicker {
+        id: iconPicker
+        objectName: "roomIconPicker"
+        onPicked: (spec) => pop.iconSpec = spec
     }
 }

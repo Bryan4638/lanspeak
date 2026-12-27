@@ -11,12 +11,13 @@ Rectangle {
     property int size: 40
     property string peerId: ""
     property var override: null      // vista previa en el editor (mismo formato que avatars.look)
+    property real corner: size / 2   // radio de las esquinas (círculo por defecto)
 
     readonly property var look: override ? override : (peerId !== "" ? (avatars.revision, avatars.look(peerId)) : null)
     readonly property string kind: look ? look.type : "initials"
     readonly property color base: look && look.color ? look.color : tint
 
-    width: size; height: size; radius: size / 2
+    width: size; height: size; radius: corner
     color: base
     gradient: Gradient {
         GradientStop { position: 0; color: Qt.lighter(root.base, 1.15) }
@@ -61,7 +62,7 @@ Rectangle {
         id: mask
         visible: false
         anchors.fill: parent
-        radius: width / 2
+        radius: root.corner
         layer.enabled: true
         layer.smooth: true
     }

@@ -76,6 +76,22 @@ class AvatarsBridge(QObject):
     def palette(self) -> list:
         return av.PALETTE
 
+    @Property("QVariantList", constant=True)
+    def roomIcons(self) -> list:
+        return av.ROOM_ICONS
+
+    @Slot(str, result=str)
+    def preparePhoto(self, url: str) -> str:
+        """Recorta y comprime una imagen para usarla de icono de sala; devuelve su hash
+        (vacío si no se pudo). Se guarda ya, para la vista previa y para servirla después."""
+        u = QUrl(url)
+        data = make_photo(u.toLocalFile() if u.isLocalFile() else url)
+        h = self._svc.store_photo(data) if data else None
+        if not h:
+            self.error.emit("No se pudo usar esa imagen")
+            return ""
+        return h
+
     @Slot(str, result="QVariantMap")
     def look(self, peer_id: str) -> dict:
         """{type, color, emoji, icon, photo(url)} para Avatar.qml."""

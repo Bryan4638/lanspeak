@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from datetime import datetime
 
-from PySide6.QtCore import QAbstractListModel, QByteArray, QModelIndex, Property, QObject, Qt, QTimer, Signal, Slot
+from PySide6.QtCore import QAbstractListModel, QByteArray, QModelIndex, Property, QObject, Qt, QTimer, QUrl, Signal, Slot
 
+from app.core.avatars import clean_room_icon
 from app.core.node import Node
 from app.core.rooms import LOBBY_ID, Room, RoomError, RoomMessage
 from app.ui.bridges.files_bridge import FILE_ROLES, file_role
@@ -14,6 +16,8 @@ from app.ui.bridges.messages_model import (day_label, group_reactions, last_seen
                                            reply_view)
 from app.ui.bridges.peers_model import PeersModel, avatar_color
 from app.ui.bridges.tree_model import Row, TreeModel
+
+KEEP_ICON = "-"   # updateRoom sin icono indicado: no tocarlo
 
 LEFT_REASONS = {
     "kicked": "Te han expulsado de «{room}»",
@@ -149,6 +153,7 @@ class RoomsBridge(QObject):
         self._rebuild_timer = QTimer(self, singleShot=True, interval=50)
         self._rebuild_timer.timeout.connect(self._rebuild)
 
+        self._icon_rev = 0
         self._r.on_changed.append(self._changed)
         self._r.on_message.append(self._message)
         self._r.on_reaction.append(self.messages.refresh_reactions)
@@ -189,6 +194,7 @@ class RoomsBridge(QObject):
 
     # ------------------------------------------------------------ eventos
     def _changed(self) -> None:
+        self._icon_rev += 1
         self.schedule()
         self.roomChanged.emit()
 
@@ -323,6 +329,11 @@ class RoomsBridge(QObject):
     def myRoomId(self) -> str:
         return self._r.my_room or ""
 
+    @Property(int, notify=roomChanged)
+    def iconRevision(self) -> int:
+        """Sube con cada cambio en las salas: quien dibuja un icono lo vuelve a pedir."""
+        return self._icon_rev
+
     @Property(str, notify=roomChanged)
     def myRoomName(self) -> str:
         r = self._my()
@@ -395,12 +406,37 @@ class RoomsBridge(QObject):
         r = self._r.state.alive(room_id)
         return r.name if r else ""
 
+    # ------------------------------------------------------------- iconos
+    def _look(self, spec: dict | None) -> dict:
+        """Icono de sala tal como lo dibuja RoomIcon.qml ({type: ""} = el de por defecto)."""
+        if not spec:
+            return {"type": "", "color": "", "emoji": "", "icon": "", "photo": ""}
+        look = {"type": spec["type"], "color": spec["color"], "emoji": spec["emoji"], "icon": spec["icon"], "photo": ""}
+        if spec["type"] == "photo":
+            av = self._node.avatars
+            if av.has_photo(spec["hash"]):
+                look["photo"] = QUrl.fromLocalFile(str(av.photo_path(spec["hash"]))).toString()
+            else:
+                look["type"] = ""  # la foto aún no ha llegado
+        return look
+
+    @Slot(str, result="QVariantMap")
+    def roomLook(self, room_id: str) -> dict:
+        r = self._r.state.alive(room_id)
+        return self._look(r.icon if r else None)
+
+    @Slot(str, result="QVariantMap")
+    def iconLook(self, spec_json: str) -> dict:
+        """Vista previa de un icono aún sin guardar (el borrador del diálogo de sala)."""
+        return self._look(clean_room_icon(spec_json) if spec_json else None)
+
     @Slot(str, result="QVariantMap")
     def roomInfo(self, room_id: str) -> dict:
         r = self._r.state.alive(room_id)
         if not r:
             return {}
         return {
+            "icon": json.dumps(r.icon) if r.icon else "",
             "id": r.id, "name": r.name, "topic": r.topic, "maxUsers": r.max_users, "locked": r.has_password,
             "banned": [{"peerId": pid, "name": self._peer_name(pid)} for pid in sorted(r.banned)],
         }
@@ -429,13 +465,23 @@ class RoomsBridge(QObject):
         self._run(self._r.leave())
 
     @Slot(str, str, str, int, str)
-    def createRoom(self, name: str, parent_id: str, topic: str, max_users: int, password: str) -> None:
-        self._run(self._r.create_room(name, parent_id or None, topic, max_users, password), busy=True)
+    @Slot(str, str, str, int, str, str)
+    def createRoom(self, name: str, parent_id: str, topic: str, max_users: int, password: str, icon: str = "") -> None:
+        """`icon`: JSON del icono elegido, o vacío para el de por defecto."""
+        self._run(self._r.create_room(name, parent_id or None, topic, max_users, password,
+                                      icon=clean_room_icon(icon) if icon else None), busy=True)
 
     @Slot(str, str, str, int, str, bool)
-    def updateRoom(self, room_id: str, name: str, topic: str, max_users: int, password: str, remove_pw: bool) -> None:
+    @Slot(str, str, str, int, str, bool, str)
+    def updateRoom(self, room_id: str, name: str, topic: str, max_users: int, password: str, remove_pw: bool,
+                   icon: str = KEEP_ICON) -> None:
+        """`icon`: JSON del icono, vacío para quitarlo; sin indicar, se deja como está."""
+        r = self._r.state.alive(room_id)
+        new = ... if icon == KEEP_ICON else (clean_room_icon(icon) if icon else None)
+        if r and new is not ... and new == r.icon:
+            new = ...  # sin cambios: no hace falta publicarlo
         self._run(self._r.update_room(room_id, name=name, topic=topic, max_users=max_users,
-                                      password=password or None, remove_password=remove_pw), busy=True)
+                                      password=password or None, remove_password=remove_pw, icon=new), busy=True)
 
     @Slot(str)
     def deleteRoom(self, room_id: str) -> None:
