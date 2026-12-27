@@ -29,12 +29,24 @@ ApplicationWindow {
     // Modo compacto: ventana flotante pequeña durante una llamada o en una sala
     readonly property bool inVoice: voice.callState === "active" || voice.callState === "outgoing" || rooms.myRoomId !== ""
     property bool compact: false
+    property double compactSince: 0
     function enterCompact(hideMain) {
         if (!inVoice) return
         compact = true
+        compactSince = Date.now()
         compactWin.placeInitial()
         compactWin.show()
         if (hideMain) win.hide()
+    }
+    // La ventana principal recibió el foco (lo avisa main.py: `active` también vale para
+    // sus ventanitas). Si estaba detrás de otra app con el modo compacto abierto, se
+    // vuelve a la ventana completa. El margen evita cerrarlo nada más abrirlo: al
+    // retirarse la emergente de llamada, el sistema pasa el foco por la principal.
+    function mainFocused() {
+        if (compact && Date.now() - compactSince > 800
+                && visibility !== Window.Minimized && visibility !== Window.Hidden) {
+            compact = false; compactWin.hide()
+        }
     }
     function leaveCompact() {
         if (!compact) return
@@ -42,7 +54,15 @@ ApplicationWindow {
         compactWin.hide()
         win.bringToFront()
     }
-    onInVoiceChanged: if (!inVoice && compact) leaveCompact()
+    // La llamada terminó en modo compacto: se vuelve a la ventana completa, salvo que se
+    // contestara desde la emergente (LanSpeak estaba en segundo plano y ahí se queda).
+    property bool compactQuiet: false
+    onInVoiceChanged: {
+        if (inVoice || !compact) return
+        if (compactQuiet) { compact = false; compactWin.hide() }
+        else leaveCompact()
+    }
+    onCompactChanged: if (!compact) compactQuiet = false
     onVisibilityChanged: {
         const v = win.visibility
         if (v === Window.Minimized && inVoice && !compact && app.uiSetting("compactOnMinimize", "1") === "1")
@@ -211,9 +231,22 @@ ApplicationWindow {
         objectName: "callWindow"
         anchorWindow: win
         stack: popupStack
+        // Mientras se está usando (activa) no se retira, aunque el clic active LanSpeak
         wanted: voice.callState === "incoming" && !(sounds.mutedRevision, sounds.isMuted(voice.callPeerId))
-                && (!win.active || win.visibility === Window.Minimized || win.visibility === Window.Hidden)
-        onAnswered: win.bringToFront()
+                && (callWindow.active || !win.active || win.visibility === Window.Minimized || win.visibility === Window.Hidden)
+        // Contestar desde la emergente no abre LanSpeak: la llamada sigue en la ventanita
+        // del modo compacto. Con el modo compacto automático desactivado, sí se abre.
+        onAnswered: {
+            if (app.uiSetting("compactOnMinimize", "1") === "1") win.answeredFromPopup = true
+            else win.bringToFront()
+        }
+    }
+    property bool answeredFromPopup: false
+    readonly property string callStateNow: voice.callState
+    onCallStateNowChanged: {
+        if (callStateNow === "incoming") return
+        if (answeredFromPopup && callStateNow === "active") { enterCompact(false); compactQuiet = compact }
+        answeredFromPopup = false
     }
     VoiceSettingsPopup {
         id: voiceSettings; objectName: "voiceSettings"

@@ -10,8 +10,8 @@ import signal
 import sys
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QObject, Qt, QUrl
-from PySide6.QtGui import QGuiApplication, QIcon
+from PySide6.QtCore import QEvent, QMetaObject, QObject, Qt, QUrl
+from PySide6.QtGui import QCursor, QGuiApplication, QIcon
 from PySide6.QtWidgets import QApplication
 from PySide6.QtQml import QQmlApplicationEngine, qmlRegisterType
 from PySide6.QtQuickControls2 import QQuickStyle
@@ -149,14 +149,28 @@ class UI:
         app = QGuiApplication.instance()
         if app and sys.platform == "darwin":  # pulsar el Dock con la ventana oculta: mostrarla
             app.applicationStateChanged.connect(self._app_state)
+        if app and self.window:
+            app.focusWindowChanged.connect(self._focus_changed)
+
+    def _focus_changed(self, focus) -> None:
+        if focus is not None and focus == self.window:
+            QMetaObject.invokeMethod(self.window, "mainFocused")
 
     def show_window(self) -> None:
         if self.window:
             self.window.bringToFront()
 
     def _app_state(self, state) -> None:
-        if state == Qt.ApplicationState.ApplicationActive and self.window and not self.window.isVisible():
-            self.show_window()
+        if state != Qt.ApplicationState.ApplicationActive or not self.window or self.window.isVisible():
+            return
+        # macOS también activa la app al hacer clic en una de sus ventanitas (llamada
+        # entrante, toque, modo compacto). Eso no es pulsar el Dock: la ventana principal
+        # sigue oculta, o la ventanita desaparecería a mitad del clic.
+        pos = QCursor.pos()
+        for w in QGuiApplication.topLevelWindows():
+            if w != self.window and w.isVisible() and w.frameGeometry().contains(pos):
+                return
+        self.show_window()
 
     def _went_background(self) -> None:
         db = self._node.db

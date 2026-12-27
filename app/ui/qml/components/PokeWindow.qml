@@ -24,12 +24,16 @@ Window {
         const q = queue.slice()
         q.push({ peerId: peerId, name: name, color: tint, text: text, time: time })
         queue = q
+        // En macOS raise() activa LanSpeak entero y, con la ventana principal oculta, la
+        // abriría; la emergente ya queda encima de todo por ser «siempre visible».
+        const lift = Qt.platform.os !== "osx"
         if (!visible) {
             placeNew()
-            show(); raise()
+            show()
+            if (lift) raise()
             enter.restart()
         } else {
-            raise()
+            if (lift) raise()
             bump.restart()
         }
     }

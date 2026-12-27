@@ -8,7 +8,7 @@ Window {
     id: cw
     property var anchorWindow             // ventana principal: se usa su pantalla
     property bool wanted: false           // la decide Main.qml
-    signal answered()                     // tras contestar: traer la ventana principal
+    signal answered()                     // se contestó desde aquí
 
     width: 400
     height: card.implicitHeight + 48
@@ -20,7 +20,11 @@ Window {
     onWantedChanged: {
         if (wanted) {
             placeNew()
-            show(); raise(); requestActivate()
+            // Aparece sin activarse: no le quita el teclado a la app en la que estés. En
+            // macOS ni raise(): activa LanSpeak entero, y con la ventana principal oculta la
+            // abriría (ya queda encima de todo por ser «siempre visible»).
+            show()
+            if (Qt.platform.os !== "osx") raise()
             enter.restart()
         } else {
             hide()
