@@ -112,9 +112,25 @@ uv run pytest
   (botones del panel de llamada / de la sala, o `Ctrl+Shift+V` para la cámara).
 - En salas, como mucho **6 videos a la vez** (cámaras + pantallas), para que la
   malla P2P aguante; el botón avisa de cuántos huecos quedan.
-- VP8 en tiempo real (cámara 640×360 a 20 fps; pantalla hasta 1280×720 a 8 fps),
-  por UDP cifrado y **solo a quien está mirando** (suscripción): si nadie mira,
-  ni se codifica. Pérdidas → se pide un keyframe y se recupera solo.
+- VP8 en tiempo real (cámara 640×360 a 20 fps), por UDP cifrado y **solo a quien
+  está mirando** (suscripción): si nadie mira, ni se codifica. Pérdidas → se pide
+  lo que falta, o un keyframe, y se recupera solo.
+- **Pantalla compartida** en tres calidades (⚙️ › Ajustes): *Fluida* hasta
+  1280×720 a 30 fps, *Equilibrada* hasta 1920×1080 a 15 fps (por defecto) y
+  *Nítida* hasta 2560×1440 a 8 fps. Son topes, no promesas:
+  - **Se adapta al equipo.** Capturar y codificar tienen un presupuesto de CPU
+    (una cuarta parte del equipo). Si no alcanza, se envían menos fotogramas y,
+    si ni así, menos resolución; cuando vuelve a sobrar, se recupera.
+  - **Texto nítido.** Tras un cambio VP8 manda primero una versión borrosa: la
+    imagen quieta se sigue afinando (≈ medio segundo) y luego deja de enviarse.
+  - **Quieta no cuesta.** Se compara cada captura con la anterior antes de
+    convertir nada; con la pantalla parada se captura menos y no se codifica.
+  - **Se ve el puntero** (en Windows se dibuja una flecha; en macOS y Linux lo
+    añade la propia captura). En macOS la captura la hace el sistema
+    (AVFoundation), unas diez veces más barata que copiar la pantalla.
+  - **Se adapta a la red y a quien mira.** El bitrate se reparte entre los
+    espectadores y baja si se pierden paquetes; cada espectador recibe la imagen
+    ya reducida al tamaño al que la está viendo, fuera del hilo de la interfaz.
 - Consumo medido: enviar cámara ≈ 11 % de un núcleo; recibir 6 cámaras ≈ 16 %.
 - Cámara y pantalla se eligen en ⚙️ › Ajustes de voz y video.
 - macOS pide permiso de **Cámara** y de **Grabación de pantalla** la primera vez

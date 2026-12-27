@@ -18,9 +18,39 @@ from app.ui.bridges.peers_model import PeersModel, avatar_color
 class FrameHub:
     """Último frame de cada flujo ("me" o peer_id) y las vistas que lo muestran."""
 
+    BOX_STEP = 32  # el tamaño pedido se redondea hacia arriba: al redimensionar no se pide uno por píxel
+
     def __init__(self) -> None:
         self.latest: dict[str, tuple[QImage, np.ndarray, bool]] = {}
         self.views: set[VideoView] = set()
+        self.on_box = None  # (stream, (ancho, alto, recortar) | None): tamaño al que se pinta cada flujo
+        self._boxes: dict[str, tuple[int, int, bool]] = {}
+
+    def view_changed(self, stream: str) -> None:
+        """Una vista de `stream` cambió de tamaño, apareció o desapareció: pedir los
+        frames al tamaño de la mayor que lo muestra (los escala el hilo del decodificador)."""
+        if not stream or stream == "me":
+            return
+        w = h = 0
+        cover = False
+        for v in list(self.views):
+            try:
+                if v.streamId != stream or not v.isVisible():
+                    continue
+                vw, vh = v.pixel_size()
+            except RuntimeError:
+                self.views.discard(v)
+                continue
+            w, h, cover = max(w, vw), max(h, vh), cover or v.cover
+        step = self.BOX_STEP
+        box = (-(-w // step) * step, -(-h // step) * step, cover) if w > 0 and h > 0 else None
+        if box != self._boxes.get(stream):
+            if box is None:
+                self._boxes.pop(stream, None)
+            else:
+                self._boxes[stream] = box
+            if self.on_box:
+                self.on_box(stream, box)
 
     def push(self, stream: str, rgba: np.ndarray, mirror: bool) -> None:
         h, w = rgba.shape[:2]
@@ -61,17 +91,34 @@ class VideoView(QQuickPaintedItem):
         self.setRenderTarget(QQuickPaintedItem.RenderTarget.FramebufferObject)
         self.setAntialiasing(False)
         HUB.views.add(self)
-        self.destroyed.connect(lambda *_: HUB.views.discard(self))
+        self.destroyed.connect(self._gone)
+        for sig in (self.widthChanged, self.heightChanged, self.visibleChanged, self.windowChanged):
+            sig.connect(self._resized)
+
+    def _gone(self, *_) -> None:
+        HUB.views.discard(self)
+        HUB.view_changed(self._stream)
+
+    def _resized(self, *_) -> None:
+        HUB.view_changed(self._stream)
+
+    def pixel_size(self) -> tuple[int, int]:
+        """Tamaño de la vista en píxeles reales de la pantalla."""
+        win = self.window()
+        dpr = win.effectiveDevicePixelRatio() if win else 1.0
+        return int(self.width() * dpr + 0.5), int(self.height() * dpr + 0.5)
 
     def _get_stream(self) -> str:
         return self._stream
 
     def _set_stream(self, s: str) -> None:
         if s != self._stream:
-            self._stream = s
+            old, self._stream = self._stream, s
             img = HUB.latest.get(s)
             self.set_frame(img[0] if img else None, img[2] if img else False)
             self.streamChanged.emit()
+            HUB.view_changed(old)
+            HUB.view_changed(s)
 
     streamId = Property(str, _get_stream, _set_stream, notify=streamChanged)
 
@@ -83,6 +130,7 @@ class VideoView(QQuickPaintedItem):
             self._cover = v
             self.coverChanged.emit()
             self.update()
+            HUB.view_changed(self._stream)
 
     cover = Property(bool, _get_cover, _set_cover, notify=coverChanged)
 
@@ -109,6 +157,7 @@ class VideoView(QQuickPaintedItem):
         dw, dh = iw * s, ih * s
         target = QRectF((W - dw) / 2, (H - dh) / 2, dw, dh)
         p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+        p.setCompositionMode(QPainter.CompositionMode.CompositionMode_Source)  # opaco: copiar sin mezclar
         if self._mirror:
             p.translate(W, 0)
             p.scale(-1, 1)
@@ -129,6 +178,7 @@ class VideoBridge(QObject):
         self._cameras: list[str] = []
         self._screens: list[str] = []
         self._v.on_frame.append(HUB.push)
+        HUB.on_box = self._v.set_view_box
         self._v.on_changed.append(self._changed)
         self._v.on_error.append(self.error.emit)
         node.voice.on_call.append(lambda c: self._changed())

@@ -189,11 +189,15 @@ Popup {
                 Label_ { text: "CALIDAD AL COMPARTIR PANTALLA" }
                 Combo {
                     Layout.fillWidth: true
-                    model: ["Fluida · 960×540, 15 fps (movimiento, vídeos)",
-                            "Equilibrada · 1280×720, 10 fps",
-                            "Nítida · 1600×900, 5 fps (texto y código)"]
+                    model: ["Fluida · hasta 1280×720, 30 fps (movimiento, vídeos)",
+                            "Equilibrada · hasta 1920×1080, 15 fps",
+                            "Nítida · hasta 2560×1440, 8 fps (texto, pantallas grandes)"]
                     currentIndex: video.screenQualityIndex
                     onActivated: (i) => video.setScreenQuality(i)
+                }
+                Hint {
+                    Layout.fillWidth: true
+                    text: "Son topes: si tu equipo no puede con ellos, LanSpeak baja solo los fotogramas y la resolución."
                 }
 
                 Label_ { text: "MODO DE TRANSMISIÓN"; Layout.topMargin: 6 }

@@ -8,9 +8,18 @@ gasta ancho de banda en quien no está mirando, y la ausencia de SUB corta el
 envío solo. El SUB también pide keyframes cuando se pierde algo.
 
 Hilos:
-  * captura + codificación: hilo de la fuente (no bloquea la interfaz)
+  * captura: hilo de la fuente
+  * escalado + codificación: hilo del emisor (se queda siempre con el frame más
+    reciente; capturar y codificar a la vez da más fotogramas que en serie)
   * decodificación: un hilo por emisor remoto
   * red y cifrado: bucle asyncio
+
+Pantalla compartida:
+  * Quieta no se envía, pero antes se sigue codificando el mismo frame hasta que
+    queda nítido: tras un cambio VP8 manda primero una versión borrosa.
+  * El ritmo de captura se adapta: completo mientras hay movimiento; menos si la
+    imagen no cambia, si nadie mira o si el equipo no da para más.
+  * El bitrate se reparte entre quienes miran y baja si la red pierde paquetes.
 """
 
 from __future__ import annotations
@@ -23,6 +32,7 @@ import socket
 import struct
 import threading
 import time
+import zlib
 from collections import deque
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
@@ -30,6 +40,7 @@ from dataclasses import dataclass, field
 
 import av
 import numpy as np
+from av.video.reformatter import VideoReformatter
 from nacl.exceptions import CryptoError
 from nacl.secret import SecretBox
 
@@ -51,6 +62,33 @@ BURST = 24              # datagramas seguidos antes de ceder (no saturar el WiFi
 BURST_PAUSE = 0.002
 PREVIEW_WIDTH = 480
 PREVIEW_FPS = 15
+PREVIEW_SCREEN_FPS = 5  # vista propia al compartir pantalla
+PREVIEW_STILL = 1.0     # s entre vistas previas si la imagen no cambia
+# --- emisor adaptativo
+IDLE_FPS = 5            # nadie mirando: capturar solo para la vista previa propia
+STATIC_FPS = 8          # imagen quieta (y captura costosa): lo justo para notar el cambio
+STATIC_AFTER = 1.0      # s sin cambios antes de bajar el ritmo de captura
+REFINE_SECONDS = 3.0    # como mucho, cuánto se sigue afinando una imagen quieta
+REFINE_Q = 10           # afinada cuando el cuantizador baja de aquí (más ya no se nota)...
+REFINE_DONE = 0.15      # ...o, si no se sabe, cuando un frame ocupa menos que esta parte del presupuesto
+REFINE_SMALL = 3        # tantas veces seguidas
+# CPU (en núcleos) que pueden gastar capturar + codificar: una cuarta parte del equipo. Si no
+# alcanza para los fotogramas del perfil, se envían menos
+DUTY = min(1.5, max(0.5, 0.25 * (os.cpu_count() or 2)))  # 2 hilos: 0,5 · 4: 1 · 6 o más: 1,5
+RES_STEPS = (1.0, 0.75, 0.5)  # si ni bajando fotogramas alcanza, se reduce la resolución
+RES_FLOOR = 0.4         # se reduce si no se llega a esta parte de los fotogramas pedidos...
+RES_DOWN_AFTER = 3.0    # ...durante estos segundos...
+RES_GAIN = 1.25         # ...y con menos resolución se ganaría al menos esto en fotogramas
+RES_MIN_HEIGHT = 540    # nunca por debajo de esto: ya no se lee nada
+RES_UP_AFTER = 20.0     # s seguidos en los que la resolución anterior daría...
+RES_BACK = 0.8          # ...al menos esta parte de los fotogramas pedidos, antes de volver a subir
+RES_GAP = 0.5           # s sin codificar que cortan la racha (pantalla quieta)
+RATE_STEP = 0.15        # el codificador se rehace si el bitrate cambia más que esto
+RATE_EVERY = 3.0        # s entre revisiones del bitrate
+RATE_MIN = 0.3
+RATE_DOWN, RATE_UP = 0.6, 1.3
+RATE_UP_AFTER = 2       # revisiones buenas seguidas antes de subir
+LOSS_HIGH, LOSS_LOW = 0.08, 0.02  # reenvíos / enviados: bajar por encima, recuperar por debajo
 
 PeersFn = Callable[[], dict[str, tuple[str, int] | None]]  # peer_id -> (ip, puerto video) permitidos
 
@@ -78,51 +116,269 @@ class _Remote:
     frames: int = 0
 
 
+def frame_digest(frame: av.VideoFrame) -> tuple:
+    """Huella de la imagen para saber si cambió: dos sumas rápidas por plano (un hash
+    criptográfico costaba 3 ms por frame a 1080p). Solo los píxeles: si el ancho no es
+    múltiplo de 32, cada fila lleva al final relleno con basura."""
+    out = [frame.width, frame.height]
+    for plane in frame.planes:
+        data = memoryview(plane)
+        row = plane.width * max(1, plane.line_size // max(1, plane.width))  # bytes útiles por fila
+        if row != plane.line_size:
+            rows = np.frombuffer(data, np.uint8).reshape(-1, plane.line_size)
+            data = rows[:plane.height, :row].tobytes()
+        out += [zlib.crc32(data), zlib.adler32(data)]
+    return tuple(out)
+
+
+def viewers_scale(n: int) -> float:
+    """Cada espectador recibe su copia: con muchos, menos bitrate para cada uno."""
+    return 1.0 if n <= 2 else 0.7 if n <= 4 else 0.5
+
+
+class LossControl:
+    """Bitrate según la red: baja en cuanto se piden muchos reenvíos (wifi saturada) y
+    sube despacio cuando lleva un rato yendo bien. Cada cambio obliga a rehacer el
+    codificador (un keyframe), así que se dan pocos pasos y grandes."""
+
+    def __init__(self) -> None:
+        self.scale = 1.0
+        self._good = 0
+        self._mark: tuple[float, int, int] | None = None  # (cuándo, enviados, reenviados)
+
+    def review(self, now: float, sent: int, resent: int) -> float:
+        """`sent` y `resent`: contadores acumulados de paquetes enviados y reenviados."""
+        if self._mark is None:
+            self._mark = (now, sent, resent)
+            return self.scale
+        t, s0, r0 = self._mark
+        if now - t < RATE_EVERY:
+            return self.scale
+        self._mark = (now, sent, resent)
+        sent, resent = sent - s0, resent - r0
+        if sent < 50:
+            return self.scale  # casi no se envió nada (pantalla quieta): no se sabe
+        ratio = resent / sent
+        if ratio > LOSS_HIGH:
+            self.scale, self._good = max(RATE_MIN, self.scale * RATE_DOWN), 0
+        elif ratio < LOSS_LOW:
+            self._good += 1
+            if self._good >= RATE_UP_AFTER and self.scale < 1.0:
+                self.scale, self._good = min(1.0, self.scale * RATE_UP), 0
+        else:
+            self._good = 0
+        return self.scale
+
+
 class _Sender:
-    """Corre en el hilo de la fuente: escala, codifica, fragmenta."""
+    """Escala, codifica y fragmenta. Con `start()` trabaja en su propio hilo y la
+    fuente solo le deja el frame más reciente; sin él, procesa en la misma llamada."""
 
     def __init__(self, profile: Profile, mirror: bool, out: Callable[[list[bytes]], None],
-                 preview: Callable[[np.ndarray, bool], None], wanted: Callable[[], bool]) -> None:
+                 preview: Callable[[np.ndarray, bool], None], wanted: Callable[[], bool],
+                 source: VideoSource | None = None) -> None:
         self.profile = profile
         self.mirror = mirror
         self.out, self.preview, self.wanted = out, preview, wanted
+        self.source = source
         self.key_req = threading.Event()
         self.enc: VideoEncoder | None = None
         self.fid = 0
         self.frames = 0
         self.skipped = 0
-        self._last_hash = b""
+        self.refined = 0
+        self.rate_scale = 1.0   # lo fija la sesión (espectadores, pérdidas)
+        self.res_scale = 1.0    # lo baja el propio emisor si el equipo no da para más
+        self.size = (0, 0)
+        self._last_hash: tuple | None = None
+        self._scaled: av.VideoFrame | None = None  # último frame ya convertido (para afinar sin convertir de nuevo)
+        self._scaler = VideoReformatter()
         self._last_sent = 0.0
+        self._last_change = 0.0
         self._last_preview = 0.0
-        self.preview_fps = min(PREVIEW_FPS, profile.fps)
+        self._refine_until = 0.0  # hasta cuándo se sigue afinando la imagen quieta
+        self._small = 0
+        self._work = 0.0        # media del tiempo de escalar + codificar
+        self._slow_since: float | None = None
+        self._spare_since: float | None = None
+        self._last_encoded = 0.0
+        # La vista previa de tu pantalla es una miniatura de lo que ya estás viendo
+        self.preview_fps = PREVIEW_SCREEN_FPS if profile.screen else min(PREVIEW_FPS, profile.fps)
+        self.duty = DUTY
+        self._cv = threading.Condition()
+        self._slot: av.VideoFrame | None = None
+        self._thread: threading.Thread | None = None
+        self._stopping = False
+
+    # ------------------------------------------------------------- hilo
+    def start(self) -> None:
+        self._stopping = False
+        self._thread = threading.Thread(target=self._run, daemon=True, name="lanspeak-venc")
+        self._thread.start()
+
+    def stop(self) -> None:
+        with self._cv:
+            self._stopping = True
+            self._slot = None
+            self._cv.notify()
+        t, self._thread = self._thread, None
+        if t and t is not threading.current_thread():
+            t.join(timeout=2)
 
     def __call__(self, frame: av.VideoFrame) -> None:
-        # Escalar una sola vez: lo usan el codificador y la vista propia
-        w, h = fit_size(frame.width, frame.height, self.profile)
-        scaled = frame.reformat(w, h, "yuv420p")
-        now = time.monotonic()
-        if now - self._last_preview >= 1 / self.preview_fps:
-            self._last_preview = now
-            pw = min(PREVIEW_WIDTH, w)
-            ph = max(2, int(h * pw / w) // 2 * 2)
-            self.preview(scaled.reformat(pw, ph, "rgba").to_ndarray(), self.mirror)
-        if not self.wanted():
-            return  # nadie mirando: no gastar CPU codificando
-        force = self.key_req.is_set()
-        # Pantalla quieta: no codificar ni enviar el mismo frame una y otra vez
-        digest = hashlib.blake2b(bytes(scaled.planes[0]), digest_size=16).digest()
-        if digest == self._last_hash and not force and now - self._last_sent < KEEPALIVE and self.enc:
-            self.skipped += 1
+        if self._thread is None:
+            self._process(frame)
             return
-        self._last_hash, self._last_sent = digest, now
-        if not self.enc or (self.enc.width, self.enc.height) != (w, h):
-            self.enc = VideoEncoder(w, h, self.profile)
+        with self._cv:  # solo interesa el más reciente: si el anterior no se llegó a usar, se pierde
+            self._slot = frame
+            self._cv.notify()
+
+    def _run(self) -> None:
+        while True:
+            with self._cv:
+                while self._slot is None and not self._stopping:
+                    self._cv.wait(0.5)
+                if self._stopping:
+                    return
+                frame, self._slot = self._slot, None
+            try:
+                self._process(frame)
+            except Exception:
+                log.exception("Error codificando video")
+
+    # ------------------------------------------------------------ frame
+    def _convert(self, frame: av.VideoFrame, w: int, h: int, fmt: str) -> av.VideoFrame:
+        # Un solo hilo: repartido entre varios, swscale gasta de 2 a 8 veces más CPU para
+        # ganar un milisegundo, y este hilo ya es solo para esto.
+        return self._scaler.reformat(frame, w, h, fmt, threads=1)
+
+    def _process(self, frame: av.VideoFrame) -> None:
+        t0, c0 = time.perf_counter(), time.process_time()
+        now = time.monotonic()
+        w, h = fit_size(frame.width, frame.height, self.profile, self.res_scale)
+        # ¿Cambió la imagen? Se mira en el frame tal como llega, antes de convertir nada:
+        # con la pantalla quieta, cada captura cuesta solo esta comprobación.
+        digest = frame_digest(frame)
+        changed = digest != self._last_hash
+        self._last_hash = digest
+        show = now - self._last_preview >= (0.9 / self.preview_fps if changed else PREVIEW_STILL)
+        pw = min(PREVIEW_WIDTH, w)
+        ph = max(2, int(h * pw / w) // 2 * 2)
+        if not self.wanted():
+            # Nadie mirando: solo la vista propia, directa desde la captura (sin el escalado grande)
+            if show:
+                self._last_preview = now
+                self.preview(self._convert(frame, pw, ph, "rgba").to_ndarray(), self.mirror)
+            self._scaled = None
+            self._pace(now, watched=False)
+            return
+        force = self.key_req.is_set()
+        if changed:
+            self._last_change = now
+            self._small = 0
+            self._refine_until = now + REFINE_SECONDS if self.profile.screen else 0.0
+        elif not force and self.enc and now >= self._refine_until and now - self._last_sent < KEEPALIVE:
+            self.skipped += 1  # quieta y ya nítida: no enviar el mismo frame una y otra vez
+            self._pace(now)
+            return
+        # Escalar una sola vez: lo usan el codificador y la vista propia. Si la imagen no
+        # cambió (se está afinando), vale la conversión anterior.
+        scaled = self._scaled
+        if changed or scaled is None or (scaled.width, scaled.height) != (w, h):
+            scaled = self._scaled = self._convert(frame, w, h, "yuv420p")
+        if show:
+            self._last_preview = now
+            self.preview(self._convert(scaled, pw, ph, "rgba").to_ndarray(), self.mirror)
+        bitrate = int(self.profile.bitrate * self.rate_scale * self.res_scale ** 1.5)
+        if (not self.enc or (self.enc.width, self.enc.height) != (w, h)
+                or abs(bitrate - self.enc.bitrate) > RATE_STEP * self.enc.bitrate):
+            self.enc = VideoEncoder(w, h, self.profile, bitrate, tight=self.rate_scale < 0.75)
+            self.size = (w, h)
             force = True
         self.key_req.clear()
+        self._last_sent = now
+        size = 0
         for data in self.enc.encode(scaled, keyframe=force):
+            size += len(data)
             self.fid += 1
             self.frames += 1
             self.out(fragment(self.fid, data, is_keyframe(data)))
+        if not changed and now < self._refine_until:
+            # Misma imagen otra vez: VP8 la va afinando. Parar cuando ya no hay qué mejorar.
+            self.refined += 1
+            q = self.enc.last_q
+            if q is not None:
+                done = q <= REFINE_Q
+            else:
+                budget = self.enc.bitrate / 8 / max(1, self.profile.fps)
+                self._small = self._small + 1 if size < REFINE_DONE * budget else 0
+                done = self._small >= REFINE_SMALL
+            if done:
+                self._refine_until = 0.0
+        # Coste del frame: CPU de todo el proceso mientras se codificaba (libvpx reparte el
+        # trabajo en varios hilos), o el tiempo real si fue mayor
+        work = max(time.perf_counter() - t0, time.process_time() - c0)
+        self._work = work if not self._work else self._work * 0.85 + work * 0.15
+        self._pace(now, encoded=True)
+
+    # ------------------------------------------------------------ ritmo
+    def _pace(self, now: float, watched: bool = True, encoded: bool = False) -> None:
+        """Decide a cuántos fotogramas debe capturar la fuente (y si hay que cambiar de
+        resolución) según quién mira, si la imagen se mueve y lo que tarda el equipo."""
+        target = float(self.profile.fps)
+        fps = target
+        if not watched:
+            fps = min(fps, IDLE_FPS)
+            self._slow_since = self._spare_since = None
+        else:
+            if self._work > 0:
+                grab = self.source.grab_cost if self.source is not None else 0.0
+                can = self.duty / (self._work + grab)  # fotogramas por segundo que caben en el presupuesto de CPU
+                fps = min(fps, max(1.0, can))
+                if encoded:
+                    # La resolución solo se toca con carga seguida: con la pantalla quieta (un
+                    # frame por segundo) no hay nada que medir, y cambiarla emborrona la imagen.
+                    if now - self._last_encoded > RES_GAP:
+                        self._slow_since = self._spare_since = None
+                    self._last_encoded = now
+                    self._adapt_resolution(now, can, target, grab)
+            costly = self.source is not None and not self.source.cheap_capture
+            if costly and now >= self._refine_until and now - self._last_change > STATIC_AFTER:
+                fps = min(fps, STATIC_FPS)
+        if self.source is not None:
+            self.source.fps = fps
+
+    def _adapt_resolution(self, now: float, can: float, target: float, grab: float = 0.0) -> None:
+        i = RES_STEPS.index(self.res_scale) if self.res_scale in RES_STEPS else 0
+        slow = (can < RES_FLOOR * target and i + 1 < len(RES_STEPS)
+                and self.profile.max_height * RES_STEPS[i + 1] >= RES_MIN_HEIGHT)
+        if slow:  # ¿ayudaría? Si lo que pesa es capturar, con menos píxeles se gana poco
+            ratio = (RES_STEPS[i + 1] / RES_STEPS[i]) ** 2
+            slow = self.duty / (self._work * ratio + grab) >= RES_GAIN * can
+        if slow:
+            self._spare_since = None
+            if self._slow_since is None:
+                self._slow_since = now
+            elif now - self._slow_since > RES_DOWN_AFTER:
+                self._set_res(RES_STEPS[i + 1], now)
+            return
+        self._slow_since = None
+        if i > 0:
+            # ¿cabría el escalón anterior? Codificar cuesta según los píxeles; capturar, lo mismo.
+            ratio = (RES_STEPS[i - 1] / RES_STEPS[i]) ** 2
+            if self.duty / (self._work * ratio + grab) > RES_BACK * target:
+                if self._spare_since is None:
+                    self._spare_since = now
+                elif now - self._spare_since > RES_UP_AFTER:
+                    self._set_res(RES_STEPS[i - 1], now)
+                return
+        self._spare_since = None
+
+    def _set_res(self, scale: float, now: float) -> None:
+        log.info("Video: resolución al %d %% (codificar tarda %.0f ms por frame)", scale * 100, self._work * 1000)
+        self._work *= (scale / self.res_scale) ** 2  # estimación hasta medir de nuevo
+        self.res_scale = scale
+        self._slow_since = self._spare_since = None
 
 
 class _Proto(asyncio.DatagramProtocol):
@@ -168,6 +424,10 @@ class VideoSession:
         self._draining = False
         self._nack_task: asyncio.Task | None = None
         self._media = asyncio.Event()  # llegó vídeo: despierta al bucle de NACK
+        self._loss = LossControl()
+        # peer_id -> (ancho, alto, recortar) en píxeles reales de la vista que lo pinta: los
+        # frames se entregan ya reducidos a ese tamaño, en el hilo del decodificador
+        self.view_boxes: dict[str, tuple[int, int, bool]] = {}
         self.tx_packets = 0
         self.resent = 0
         self.rx_packets = 0
@@ -222,15 +482,18 @@ class VideoSession:
         def preview(img: np.ndarray, mirror: bool) -> None:
             self._threadsafe(self.on_frame, "me", img, mirror)
 
-        self._sender = _Sender(profile, source.mirror, out, preview, lambda: bool(self._subs))
+        self._sender = _Sender(profile, source.mirror, out, preview, lambda: bool(self._subs), source)
         self._sender.fid = self._next_fid
+        self._sender.rate_scale = viewers_scale(len(self._subs)) * self._loss.scale
         self._source = source
+        self._sender.start()
         source.start(self._sender)
 
     def stop_source(self) -> None:
         if self._source:
             self._source.stop()
         if self._sender:
+            self._sender.stop()
             # margen por si el hilo de captura aún numera algún frame al parar
             self._next_fid = self._sender.fid + 100
         self._source = self._sender = None
@@ -394,8 +657,24 @@ class VideoSession:
         convert = r.backlog <= 1  # si vamos atrasados, decodificar sin pintar
         r.backlog += 1
         dec = r.decoder
-        fut = self._loop.run_in_executor(r.pool, _safe_decode, dec, data, convert)
+        fut = self._loop.run_in_executor(r.pool, _safe_decode, dec, data, convert, self.view_boxes.get(r.peer_id))
         fut.add_done_callback(lambda f, r=r, dec=dec: self._decoded(r, dec, f))
+
+    def redraw(self, peer_id: str) -> None:
+        """Cambió el tamaño de la vista de `peer_id` (`view_boxes`): volver a entregar su
+        último frame al tamaño nuevo, sin esperar a que la pantalla cambie."""
+        box = self.view_boxes.get(peer_id)
+        for r in self._remotes.values():
+            if r.peer_id == peer_id and r.active and self._loop:
+                fut = self._loop.run_in_executor(r.pool, _safe_render, r.decoder, box)
+                fut.add_done_callback(lambda f, r=r, dec=r.decoder: self._rendered(r, dec, f))
+
+    def _rendered(self, r: _Remote, dec: VideoDecoder, fut: asyncio.Future) -> None:
+        if fut.cancelled() or dec is not r.decoder or not r.active:
+            return
+        img = fut.result()
+        if img is not None:
+            self.on_frame(r.peer_id, img, False)
 
     def _decoded(self, r: _Remote, dec: VideoDecoder, fut: asyncio.Future) -> None:
         r.backlog -= 1
@@ -413,6 +692,13 @@ class VideoSession:
         if img is not None and r.active:
             self.on_frame(r.peer_id, img, False)
 
+    def _review_rate(self, now: float) -> None:
+        """Bitrate del emisor: se reparte entre quienes miran y sigue a la red."""
+        n = max(1, len(self._subs))
+        scale = self._loss.review(now, self.tx_packets * n, self.resent)
+        if self._sender:
+            self._sender.rate_scale = viewers_scale(len(self._subs)) * scale
+
     async def _tick(self) -> None:
         last_sub = 0.0
         while True:
@@ -428,6 +714,7 @@ class VideoSession:
             allowed = self.peers_fn()
             for pid in [p for p in self._subs if p not in allowed]:
                 del self._subs[pid]
+            self._review_rate(now)
             changed = False
             for r in self._remotes.values():
                 if r.active and now - r.last_frame > STREAM_TIMEOUT:
@@ -437,8 +724,15 @@ class VideoSession:
                 self.on_streams()
 
 
-def _safe_decode(dec: VideoDecoder, data: bytes, convert: bool) -> tuple[bool, np.ndarray | None]:
+def _safe_decode(dec: VideoDecoder, data: bytes, convert: bool, box=None) -> tuple[bool, np.ndarray | None]:
     try:
-        return True, dec.decode(data, convert)
+        return True, dec.decode(data, convert, box)
     except Exception:
         return False, None
+
+
+def _safe_render(dec: VideoDecoder, box) -> np.ndarray | None:
+    try:
+        return dec.render(box)
+    except Exception:
+        return None

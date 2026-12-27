@@ -1,12 +1,15 @@
-"""Fuentes de video: cámara (PyAV/FFmpeg), pantalla (mss) y patrón de prueba.
+"""Fuentes de video: cámara (PyAV/FFmpeg), pantalla (AVFoundation en macOS, mss en el
+resto) y patrón de prueba.
 
 Cada fuente corre en su propio hilo y entrega av.VideoFrame al ritmo pedido.
 """
 
 from __future__ import annotations
 
+import ctypes
 import glob
 import logging
+import os
 import re
 import sys
 import threading
@@ -24,9 +27,11 @@ FrameCallback = Callable[[av.VideoFrame], None]
 class VideoSource:
     kind = "camera"
     mirror = False  # la vista propia de la cámara se ve en espejo
+    cheap_capture = True  # False: cada captura cuesta CPU (conviene capturar menos con la imagen quieta)
 
-    def __init__(self, fps: int) -> None:
-        self.fps = fps
+    def __init__(self, fps: float) -> None:
+        self.fps = fps  # el emisor lo va ajustando mientras se captura
+        self.grab_cost = 0.0  # s que cuesta cada captura (media); el emisor lo cuenta en su presupuesto de CPU
         self._thread: threading.Thread | None = None
         self._stop = threading.Event()
         self.error: str | None = None
@@ -45,6 +50,24 @@ class VideoSource:
         self._thread = None
 
     def _run(self, on_frame: FrameCallback) -> None:
+        # Windows redondea las esperas a ~15,6 ms: a 30 fps el vídeo iría a trompicones.
+        # Mientras se captura se pide precisión de 1 ms (se devuelve al parar).
+        fine = False
+        if sys.platform == "win32":
+            try:
+                fine = ctypes.windll.winmm.timeBeginPeriod(1) == 0
+            except Exception:
+                fine = False
+        try:
+            self._capture(on_frame)
+        finally:
+            if fine:
+                try:
+                    ctypes.windll.winmm.timeEndPeriod(1)
+                except Exception:
+                    pass
+
+    def _capture(self, on_frame: FrameCallback) -> None:
         try:
             self._loop(on_frame)
         except Exception as e:
@@ -57,19 +80,42 @@ class VideoSource:
         return f"Error de captura: {e}"
 
     def _paced(self, grab: Callable[[], av.VideoFrame | None], on_frame: FrameCallback) -> None:
-        """Captura a ritmo fijo (fuentes que no marcan el ritmo solas)."""
-        period = 1.0 / self.fps
-        nxt = time.monotonic()
+        """Captura al ritmo de `self.fps` (fuentes que no marcan el ritmo solas)."""
         while not self._stop.is_set():
+            start = time.monotonic()
+            t0 = time.perf_counter()
             f = grab()
+            cost = time.perf_counter() - t0
+            self.grab_cost = cost if not self.grab_cost else self.grab_cost * 0.85 + cost * 0.15
             if f is not None:
                 on_frame(f)
-            nxt += period
-            delay = nxt - time.monotonic()
-            if delay > 0:
-                self._stop.wait(delay)
+            # Esperar en trozos cortos, releyendo el ritmo: si el emisor lo sube (la imagen
+            # vuelve a moverse), la siguiente captura no espera al periodo largo.
+            while not self._stop.is_set():
+                left = start + 1.0 / max(0.5, self.fps) - time.monotonic()
+                if left <= 0:
+                    break
+                self._stop.wait(min(left, 0.05))
+
+    def _pump(self, container, on_frame: FrameCallback, even: bool = False) -> None:
+        """Dispositivos que entregan frames a su ritmo: quedarse con los que tocan.
+        `even`: repartirlos para acercarse al ritmo pedido aunque no divida al del
+        dispositivo (y no perder ninguno cuando los dos coinciden)."""
+        last = due = 0.0
+        for frame in container.decode(video=0):
+            if self._stop.is_set():
+                break
+            now = time.monotonic()
+            period = 1.0 / max(0.5, self.fps)
+            if even:
+                if now < due - period * 0.25:
+                    continue
+                due = max(due + period, now)
             else:
-                nxt = time.monotonic()
+                if now - last < period * 0.9:
+                    continue  # el dispositivo da más de lo que se pide
+                last = now
+            on_frame(frame)
 
     def _loop(self, on_frame: FrameCallback) -> None:
         raise NotImplementedError
@@ -267,15 +313,7 @@ class CameraSource(VideoSource):
     def _loop(self, on_frame: FrameCallback) -> None:
         container = self._open()
         try:
-            period, last = 1.0 / self.fps, 0.0
-            for frame in container.decode(video=0):
-                if self._stop.is_set():
-                    break
-                now = time.monotonic()
-                if now - last < period * 0.9:
-                    continue  # la cámara da 30 fps; enviamos menos
-                last = now
-                on_frame(frame)
+            self._pump(container, on_frame)
         finally:
             container.close()
 
@@ -290,12 +328,43 @@ def list_screens() -> list[str]:
         return []
 
 
+_mac_screen_cache: list[int] = []
+
+
+def _mac_screens() -> list[int]:
+    """Índices de dispositivo de AVFoundation para «Capture screen 0, 1…» (macOS)."""
+    if _mac_screen_cache:
+        return _mac_screen_cache
+    logs = []
+    prev = av.logging.get_level()
+    try:
+        av.logging.set_level(av.logging.INFO)
+        with av.logging.Capture(True) as logs:
+            try:
+                av.open("", format="avfoundation", options={"list_devices": "true"})
+            except Exception:
+                pass
+    except Exception:
+        return []
+    finally:
+        av.logging.set_level(prev)
+    found = {}
+    for msg in _log_lines(logs):
+        m = re.search(r"\[(\d+)\]\s+Capture screen (\d+)", msg)
+        if m:
+            found[int(m.group(2))] = int(m.group(1))
+    _mac_screen_cache[:] = [found[k] for k in sorted(found)]
+    return _mac_screen_cache
+
+
 class ScreenSource(VideoSource):
     kind = "screen"
 
     def __init__(self, fps: int, monitor: int = 1) -> None:
         super().__init__(fps)
         self.monitor = monitor
+        self.native = False  # captura del sistema (macOS) en vez de mss
+        self.cheap_capture = False
 
     def _friendly(self, e: Exception) -> str:
         if sys.platform == "darwin":
@@ -304,15 +373,68 @@ class ScreenSource(VideoSource):
         return f"No se pudo capturar la pantalla: {e}"
 
     def _loop(self, on_frame: FrameCallback) -> None:
+        if sys.platform == "darwin" and "avfoundation" in av.formats_available and not os.environ.get("LANSPEAK_SCREEN_MSS"):
+            delivered = False
+
+            def counted(frame: av.VideoFrame) -> None:
+                nonlocal delivered
+                delivered = True
+                on_frame(frame)
+            try:
+                self._loop_native(counted)
+                return
+            except Exception as e:
+                if delivered:
+                    raise
+                log.warning("La captura de pantalla del sistema no funcionó (%s): se usa la alternativa", e)
+        self._loop_mss(on_frame)
+
+    def _loop_native(self, on_frame: FrameCallback) -> None:
+        """macOS: AVFoundation entrega la pantalla ya en YUV y con el puntero; cuesta
+        la décima parte de CPU que copiarla píxel a píxel."""
+        screens = _mac_screens()
+        if not screens:
+            raise RuntimeError("AVFoundation no ofrece captura de pantalla")
+        idx = screens[self.monitor - 1] if 0 < self.monitor <= len(screens) else screens[0]
+        rate = str(max(5, min(30, round(self.fps))))
+        container = None
+        for opts in ({"framerate": rate, "capture_cursor": "1", "pixel_format": "nv12"},
+                     {"framerate": rate, "capture_cursor": "1"}):
+            try:
+                container = av.open(f"{idx}:none", format="avfoundation", options=opts)
+                break
+            except Exception as e:
+                err = e
+        if container is None:
+            raise err
+        self.native = self.cheap_capture = True
+        try:
+            self._pump(container, on_frame, even=True)
+        finally:
+            container.close()
+
+    def _loop_mss(self, on_frame: FrameCallback) -> None:
         import mss
+
+        from app.core.video import cursor
+        self.native, self.cheap_capture = False, False
         make = getattr(mss, "MSS", None) or mss.mss
-        with make() as sct:
+        # En Linux mss puede añadir el puntero real; en Windows se dibuja una flecha
+        kwargs = {"with_cursor": True} if sys.platform.startswith("linux") else {}
+        try:
+            sct = make(**kwargs)
+        except Exception:
+            sct = make()
+        with sct:
             mons = sct.monitors
             mon = mons[self.monitor] if 0 < self.monitor < len(mons) else mons[1 if len(mons) > 1 else 0]
 
             def grab():
                 shot = sct.grab(mon)
                 arr = np.frombuffer(shot.raw, np.uint8).reshape(shot.height, shot.width, 4)  # sin copia
+                pos = cursor.position()
+                if pos is not None and arr.flags.writeable:
+                    cursor.draw(arr, pos[0] - mon["left"], pos[1] - mon["top"])
                 return av.VideoFrame.from_ndarray(arr, format="bgra")
             self._paced(grab, on_frame)
 

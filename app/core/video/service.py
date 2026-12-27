@@ -52,6 +52,8 @@ class VideoService:
         self.my_kind: str | None = None
         self._my_ctx: str | None = None  # "call" | "room"
 
+        self.view_boxes: dict[str, tuple[int, int, bool]] = {}  # tamaño de la vista de cada colega
+
         self.on_frame: list[Callable[[str, np.ndarray, bool], None]] = []  # (peer_id | "me", rgba, espejo)
         self.on_changed: list[Callable[[], None]] = []
         self.on_error: list[Callable[[str], None]] = []
@@ -239,6 +241,20 @@ class VideoService:
                 cb(pid, img, mirror)
         s.on_frame = frame
         s.on_streams = self._emit_changed
+        s.view_boxes = self.view_boxes
+
+    def set_view_box(self, peer_id: str, box: tuple[int, int, bool] | None) -> None:
+        """La interfaz avisa del tamaño (píxeles reales) al que pinta el vídeo de un
+        colega; None = sin vista. Sus frames llegan ya a ese tamaño."""
+        if self.view_boxes.get(peer_id) == box:
+            return
+        if box is None:
+            self.view_boxes.pop(peer_id, None)
+        else:
+            self.view_boxes[peer_id] = box
+        for s in (self.call_session, self.room_session):
+            if s:
+                s.redraw(peer_id)
 
     def _refresh(self) -> None:
         c = self.calls.call
