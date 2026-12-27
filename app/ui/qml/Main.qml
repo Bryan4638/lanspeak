@@ -452,7 +452,7 @@ ApplicationWindow {
                         anchors.right: parent.right; anchors.rightMargin: 14
                         anchors.verticalCenter: parent.verticalCenter
                         size: 34; glyph: "settings"
-                        tip: "Ajustes de voz"
+                        tip: "Ajustes"
                         onClicked: voiceSettings.open()
                     }
                     Menu {
