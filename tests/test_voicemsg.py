@@ -75,6 +75,7 @@ def test_info_does_not_read_files_that_are_not_voice_messages(tmp_path, monkeypa
 async def test_bridge_info_is_computed_in_background(tmp_path, monkeypatch):
     import threading
     import time
+    from pathlib import Path
 
     from PySide6.QtCore import QUrl
     from PySide6.QtWidgets import QApplication
@@ -84,7 +85,7 @@ async def test_bridge_info_is_computed_in_background(tmp_path, monkeypatch):
     calls = []
 
     def slow_info(p):
-        calls.append((str(p), threading.current_thread() is threading.main_thread()))
+        calls.append((Path(p), threading.current_thread() is threading.main_thread()))
         time.sleep(0.3)
         return {"duration": 12.5, "wave": [0.5] * 48}
     monkeypatch.setattr(vm, "info", slow_info)
@@ -104,11 +105,11 @@ async def test_bridge_info_is_computed_in_background(tmp_path, monkeypatch):
             break
         await asyncio.sleep(0.02)
     assert ready == [url]
-    assert calls == [(str(voice), False)]                       # una vez, y fuera del hilo de la interfaz
+    assert calls == [(voice, False)]                            # una vez, y fuera del hilo de la interfaz
     assert bridge.info(url)["duration"] == 12.5 and len(calls) == 1   # ya en memoria
 
     # un archivo que no es audio: se recuerda que no hay nada y no se reintenta cada vez
-    monkeypatch.setattr(vm, "info", lambda p: calls.append((str(p), False)) or {"duration": 0.0, "wave": []})
+    monkeypatch.setattr(vm, "info", lambda p: calls.append((Path(p), False)) or {"duration": 0.0, "wave": []})
     other = tmp_path / "juego.zip"
     other.write_bytes(b"x")
     ourl = QUrl.fromLocalFile(str(other)).toString()
@@ -116,7 +117,7 @@ async def test_bridge_info_is_computed_in_background(tmp_path, monkeypatch):
     await asyncio.sleep(0.2)
     bridge.info(ourl)
     await asyncio.sleep(0.1)
-    assert [c[0] for c in calls].count(str(other)) == 1 and ready == [url]
+    assert [c[0] for c in calls].count(other) == 1 and ready == [url]
 
     # aún no descargado: no se da por perdido, se vuelve a mirar cuando exista
     later = tmp_path / "luego.ogg"
