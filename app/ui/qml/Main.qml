@@ -280,6 +280,7 @@ ApplicationWindow {
         MenuEntry { text: rooms.myRoomId === roomMenu.roomId ? "Ver sala" : "Entrar"; onTriggered: rooms.myRoomId === roomMenu.roomId ? win.view = "room" : rooms.join(roomMenu.roomId) }
         MenuEntry { text: "Crear subsala…"; visible: roomMenu.admin; onTriggered: roomDialog.create(roomMenu.roomId, roomMenu.roomName) }
         MenuEntry { text: "Editar…"; visible: roomMenu.admin && roomMenu.roomId !== "lobby"; onTriggered: roomDialog.edit(roomMenu.roomId) }
+        MenuEntry { text: "Vaciar chat…"; onTriggered: confirmClear.askRoom(roomMenu.roomId, roomMenu.roomName) }
         MenuEntry { text: "Eliminar sala"; danger: true; visible: roomMenu.admin && roomMenu.roomId !== "lobby"; onTriggered: confirmDelete.ask(roomMenu.roomId, roomMenu.roomName) }
     }
     Menu {
@@ -308,12 +309,50 @@ ApplicationWindow {
             visible: userMenu.connected && voice.callState === "" && rooms.myRoomId === ""
             onTriggered: { win.openPeer(userMenu.peerId); voice.call(userMenu.peerId) }
         }
+        MenuEntry { text: "Vaciar chat…"; onTriggered: confirmClear.askPeer(userMenu.peerId, userMenu.name) }
         MenuEntry { text: "Expulsar de la sala"; visible: userMenu.canMod; danger: true; onTriggered: rooms.kick(userMenu.peerId) }
         MenuEntry { text: "Vetar en esta sala"; visible: userMenu.canMod; danger: true; onTriggered: rooms.setBanned(userMenu.roomId, userMenu.peerId, true) }
         MenuEntry {
             text: userMenu.targetAdmin ? "Quitar admin" : "Hacer admin"
             visible: userMenu.isOwner && userMenu.roomId !== ""
             onTriggered: rooms.setAdmin(userMenu.roomId, userMenu.peerId, !userMenu.targetAdmin)
+        }
+    }
+    // Vaciar un chat (privado o de sala): borra solo la copia de este equipo.
+    Popup {
+        id: confirmClear
+        objectName: "confirmClear"
+        property string targetId: ""
+        property string targetName: ""
+        property bool room: false
+        function askPeer(id, name) { targetId = id; targetName = name; room = false; open() }
+        function askRoom(id, name) { targetId = id; targetName = name; room = true; open() }
+        function accept() {
+            if (room) rooms.clearChat(targetId); else app.clearChat(targetId)
+            close()
+        }
+        anchors.centerIn: Overlay.overlay
+        width: 380; modal: true; padding: 24
+        background: Rectangle { radius: Theme.radiusLg; color: Theme.surface; border.color: Theme.border }
+        Overlay.modal: Rectangle { color: "#99000000" }
+        contentItem: ColumnLayout {
+            spacing: 12
+            Text {
+                text: confirmClear.room ? "¿Vaciar el chat de «" + confirmClear.targetName + "»?"
+                                        : "¿Vaciar el chat con " + confirmClear.targetName + "?"
+                color: Theme.text; font.pixelSize: 17; font.weight: Font.Bold; Layout.fillWidth: true; wrapMode: Text.WordWrap
+            }
+            Text {
+                text: "Se borrarán todos los mensajes de esta conversación en este equipo. "
+                      + (confirmClear.room ? "Los demás conservan su copia." : confirmClear.targetName + " conserva su copia.")
+                      + " Los archivos ya descargados no se borran. No se puede deshacer."
+                color: Theme.textMuted; font.pixelSize: 12; Layout.fillWidth: true; wrapMode: Text.WordWrap
+            }
+            RowLayout {
+                Layout.alignment: Qt.AlignRight
+                IconButton { text: "Cancelar"; onClicked: confirmClear.close() }
+                IconButton { objectName: "confirmClearOk"; text: "Vaciar"; primary: true; onClicked: confirmClear.accept() }
+            }
         }
     }
     Popup {

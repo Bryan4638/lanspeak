@@ -342,6 +342,7 @@ class RoomsService:
         self.on_message: list[Callable[[RoomMessage], None]] = []
         self.on_reaction: list[Callable[[str], None]] = []  # (mid)
         self.on_receipt: list[Callable[[str], None]] = []   # (mid) cambió quién lo recibió/vio
+        self.on_cleared: list[Callable[[str], None]] = []   # (room_id) vacié el chat de la sala
         self.send_read_receipts = True  # privacidad: avisar de que he visto los mensajes
         self._acks: dict[tuple[str, str, str], set[str]] = {}  # (autor, sala, estado) -> mids
         self._ack_task: asyncio.Task | None = None
@@ -696,6 +697,14 @@ class RoomsService:
 
     def history(self, room_id: str, limit: int = 200) -> list[RoomMessage]:
         return [RoomMessage.from_row(row) for row in self.db.room_messages(room_id, limit)]
+
+    def clear_chat(self, room_id: str) -> tuple[int, list[str]]:
+        """Vacía mi copia del chat de la sala (esté dentro o no): los demás conservan la
+        suya. Devuelve (mensajes borrados, fids de los archivos que había)."""
+        n, fids = self.db.clear_room_chat(room_id)
+        for cb in self.on_cleared:
+            cb(room_id)
+        return n, fids
 
     async def react(self, mid: str, emoji: str) -> bool:
         """Pone o quita mi reacción a un mensaje de mi sala. Devuelve si quedó puesta."""

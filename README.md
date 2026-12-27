@@ -219,6 +219,9 @@ Iconos de la interfaz: [Lucide](https://lucide.dev) (licencia ISC, en
 
 ## Mensajes, avatares y uso diario
 
+- **Vaciar chat**: borra todos los mensajes de una conversación privada o de una
+  sala, solo en tu equipo (los demás conservan su copia). Está en la cabecera del
+  chat y en el menú del colega o de la sala; pide confirmación.
 - **Responder y reaccionar** a mensajes (privados y de sala), con selector de
   emojis en la barra de escritura. Pegar archivos o capturas con Ctrl/Cmd+V.
 - **Mensajes de voz**: mantén pulsado el micrófono de la barra (o púlsalo una

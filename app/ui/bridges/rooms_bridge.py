@@ -154,6 +154,7 @@ class RoomsBridge(QObject):
         self._r.on_reaction.append(self.messages.refresh_reactions)
         self._r.on_receipt.append(self.messages.refresh_receipt)
         self._r.on_left.append(self._left)
+        self._r.on_cleared.append(self._cleared)
         node.room_voice.on_speaking.append(self._speaking_changed)
         node.room_voice.on_mode.append(lambda sn: self.roomChanged.emit())
         node.peers.on_update(lambda p: self.schedule())
@@ -200,6 +201,19 @@ class RoomsBridge(QObject):
         self.messages.append(m)
         if m.sender_id != self._node.identity.peer_id:
             self.roomMessage.emit(m.sender_name, m.text, m.sender_id)
+
+    def _cleared(self, room_id: str) -> None:
+        if room_id == self._r.my_room:
+            self.messages.load(room_id, [])
+
+    @Slot(str)
+    def clearChat(self, room_id: str) -> None:
+        """Vacía el chat guardado de esa sala, solo en este equipo."""
+        async def go() -> None:
+            n = await self._node.clear_room_chat(room_id)
+            self.notify.emit("Chat de la sala vaciado" if n else "El chat de la sala ya estaba vacío")
+        if room_id:
+            self._run(go())
 
     def _left(self, room_id: str, reason: str) -> None:
         room = self._r.state.rooms.get(room_id)

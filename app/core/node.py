@@ -78,6 +78,7 @@ class Node:
         self.files.add_room_message = self.rooms.add_file_message
         self.files.room_members = lambda: (self.rooms.my_room, self.rooms.members(self.rooms.my_room) if self.rooms.my_room else [])
         self.files.peer_name = lambda pid: self.peers.peers[pid].name if pid in self.peers.peers else pid[:8]
+        self.files.voice_dir = (settings.data_dir / "voz").resolve()
 
         self.pokes = PokeService(self.peers, self.chat)
         self.updates = UpdateService(self.peers, self.db, settings.data_dir / "updates")
@@ -89,6 +90,19 @@ class Node:
         self.chat.send_read_receipts = self.rooms.send_read_receipts = on
         if save:
             self.db.set("privacy.read_receipts", "1" if on else "0")
+
+    async def clear_chat(self, peer_id: str) -> int:
+        """Vacía la conversación privada con ese colega (solo en este equipo). Devuelve
+        cuántos mensajes se borraron."""
+        n, fids = self.chat.clear(peer_id)
+        await self.files.forget(fids)
+        return n
+
+    async def clear_room_chat(self, room_id: str) -> int:
+        """Vacía el chat guardado de esa sala (solo en este equipo)."""
+        n, fids = self.rooms.clear_chat(room_id)
+        await self.files.forget(fids)
+        return n
 
     @property
     def addresses(self) -> list[str]:

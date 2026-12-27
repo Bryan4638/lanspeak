@@ -49,6 +49,7 @@ class AppBridge(QObject):
         node.chat.on_status.append(self._chat_status)
         node.chat.on_reaction.append(lambda peer, mid: self._msgs.refresh_reactions(mid))
         node.chat.on_typing.append(self._chat_typing)
+        node.chat.on_cleared.append(self._chat_cleared)
 
         # Colegas con historial: visibles en la lista aunque estén desconectados.
         for peer_id, name in node.db.chat_peers():
@@ -88,6 +89,11 @@ class AppBridge(QObject):
         self._peers.set_unread(m.peer_id, self._peers.unread(m.peer_id) + 1)
         p = self._peers.get(m.peer_id)
         self.incomingMessage.emit(m.peer_id, p.name if p else "?", m.text, m.kind)
+
+    def _chat_cleared(self, peer_id: str) -> None:
+        self._peers.set_unread(peer_id, 0)
+        if peer_id == self._msgs.peer_id:
+            self._msgs.load(peer_id, [])
 
     def _chat_status(self, peer_id: str, mid: str, status: str) -> None:
         if peer_id == self._msgs.peer_id:
@@ -360,6 +366,15 @@ class AppBridge(QObject):
         self._set_typing(False)
         self._msgs.load(peer_id or None, self._node.chat.history(peer_id) if peer_id else [])
         self.currentChanged.emit()
+
+    @Slot(str)
+    def clearChat(self, peer_id: str) -> None:
+        """Vacía la conversación con ese colega, solo en este equipo."""
+        async def go() -> None:
+            n = await self._node.clear_chat(peer_id)
+            self.notify.emit("Chat vaciado" if n else "El chat ya estaba vacío")
+        if peer_id:
+            self._run(go())
 
     @Slot()
     def markCurrentRead(self) -> None:

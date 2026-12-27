@@ -234,6 +234,33 @@ class Database:
         self.conn.executemany("UPDATE room_messages SET seen=1 WHERE mid=?", [(m,) for m in mids])
         self.conn.commit()
 
+    # vaciar una conversación: solo mi copia (los demás conservan la suya)
+    def clear_chat(self, peer_id: str) -> tuple[int, list[str]]:
+        """Borra los mensajes con ese colega. Devuelve (cuántos, fids de los archivos que había)."""
+        rows = self.conn.execute("SELECT mid, fid FROM messages WHERE peer_id=?", (peer_id,)).fetchall()
+        self._forget_messages(rows)
+        self.conn.execute("DELETE FROM messages WHERE peer_id=?", (peer_id,))
+        self.conn.commit()
+        return len(rows), [fid for _, fid in rows if fid]
+
+    def clear_room_chat(self, room_id: str) -> tuple[int, list[str]]:
+        """Borra los mensajes guardados de esa sala. Devuelve (cuántos, fids de sus archivos)."""
+        rows = self.conn.execute("SELECT mid, fid FROM room_messages WHERE room_id=?", (room_id,)).fetchall()
+        self._forget_messages(rows)
+        self.conn.execute("DELETE FROM room_messages WHERE room_id=?", (room_id,))
+        self.conn.commit()
+        return len(rows), [fid for _, fid in rows if fid]
+
+    def _forget_messages(self, rows: list[tuple]) -> None:
+        """Reacciones y confirmaciones de esos mensajes (y de sus archivos)."""
+        ids = [(i,) for i in {mid for mid, _ in rows} | {fid for _, fid in rows if fid}]
+        self.conn.executemany("DELETE FROM reactions WHERE mid=?", ids)
+        self.conn.executemany("DELETE FROM receipts WHERE mid=?", ids)
+
+    def delete_file(self, fid: str) -> None:
+        self.conn.execute("DELETE FROM files WHERE fid=?", (fid,))
+        self.conn.commit()
+
     # confirmaciones (entregado / visto / descargado) por persona
     def expect_receipts(self, mid: str, peers: list[str]) -> None:
         """Destinatarios de un mensaje (para listar también a quien aún no lo recibió)."""

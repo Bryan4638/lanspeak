@@ -89,6 +89,7 @@ class ChatService:
         self.on_status: list[Callable[[str, str, str], None]] = []  # (peer_id, mid, status)
         self.on_typing: list[Callable[[str], None]] = []
         self.on_reaction: list[Callable[[str, str], None]] = []  # (peer_id, mid)
+        self.on_cleared: list[Callable[[str], None]] = []  # (peer_id) se vació la conversación
         self.send_read_receipts = True  # privacidad: avisar al otro de que lo he leído
 
         peers.on_message(protocol.CHAT, self._rx_chat)
@@ -104,6 +105,15 @@ class ChatService:
 
     def unread_counts(self) -> dict[str, int]:
         return self.db.unread_counts()
+
+    def clear(self, peer_id: str) -> tuple[int, list[str]]:
+        """Vacía mi copia de la conversación con ese colega: él conserva la suya y no se le
+        avisa. Los mensajes que aún no le habían llegado ya no se enviarán. Devuelve
+        (mensajes borrados, fids de los archivos que había), para que se olviden también."""
+        n, fids = self.db.clear_chat(peer_id)
+        for cb in self.on_cleared:
+            cb(peer_id)
+        return n, fids
 
     def _reply_for(self, peer_id: str, mid: str | None) -> dict | None:
         row = self.db.message(mid) if mid else None

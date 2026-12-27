@@ -83,6 +83,12 @@ Item {
                     onClicked: pokeDialog.ask(app.currentId, app.currentName)
                 }
                 IconButton { icon_: "info"; text: ""; implicitWidth: 40; tip: "Información del colega"; onClicked: infoPopup.open() }
+                IconButton {
+                    icon_: "trash-2"; text: ""; implicitWidth: 40
+                    enabled: list.count > 0
+                    tip: enabled ? "Vaciar chat: borra los mensajes solo en este equipo" : "No hay mensajes que borrar"
+                    onClicked: confirmClear.askPeer(app.currentId, app.currentName)
+                }
             }
             Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Theme.border }
         }

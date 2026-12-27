@@ -117,6 +117,12 @@ Item {
                         icon_: "pencil"; text: ""; implicitWidth: 40; tip: "Editar sala"
                         onClicked: view.editRequested(rooms.myRoomId)
                     }
+                    IconButton {
+                        icon_: "trash-2"; text: ""; implicitWidth: 40
+                        enabled: list.count > 0
+                        tip: enabled ? "Vaciar chat: borra los mensajes de la sala solo en este equipo" : "No hay mensajes que borrar"
+                        onClicked: confirmClear.askRoom(rooms.myRoomId, rooms.myRoomName)
+                    }
                     IconButton { icon_: "shrink"; text: ""; implicitWidth: 40; tip: "Modo compacto: ventana pequeña siempre encima"
                                  onClicked: win.enterCompact(true) }
                     IconButton { icon_: "log-out"; text: "Salir"; onClicked: rooms.leave() }

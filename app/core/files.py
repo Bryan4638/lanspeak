@@ -156,6 +156,7 @@ class FileService:
         self.peer_name: Callable[[str], str] = lambda pid: pid[:8]
 
         self.on_update: list[Callable[[Transfer], None]] = []
+        self.voice_dir: Path | None = None  # mis grabaciones de voz (se borran al olvidarlas)
 
         peers.on_message(FILE_OFFER, self._rx_offer)
         peers.on_message(FILE_DECLINE, self._rx_decline)
@@ -253,6 +254,34 @@ class FileService:
         part = self._part(t) if t.path else None
         t.done = part.stat().st_size if part and part.exists() else 0
         self._set(t, "paused")
+
+    async def forget(self, fids: list[str]) -> int:
+        """Olvida los archivos de una conversación que se ha vaciado. Devuelve cuántos.
+
+        Lo ya descargado se queda en el disco; una descarga a medias se detiene y se
+        borra su .part. Lo que ofrezco yo y aún me pueden pedir (un envío privado sin
+        descargar, lo compartido en una sala) se sigue sirviendo: vaciar mi chat no le
+        quita el archivo a nadie."""
+        gone = 0
+        for fid in fids:
+            t = self.transfers.get(fid)
+            if not t or (t.outgoing and t.status in ("offered", "shared", "transferring")):
+                continue
+            task = self._tasks.pop(fid, None)
+            if task:
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+            if not t.outgoing and t.status != "completed":
+                self._remove_part(t)
+            if t.outgoing and t.kind == "voice" and self.voice_dir and Path(t.path).parent == self.voice_dir:
+                try:
+                    Path(t.path).unlink(missing_ok=True)  # mi grabación: solo servía para este mensaje
+                except OSError:
+                    pass
+            self.transfers.pop(fid, None)
+            self.db.delete_file(fid)
+            gone += 1
+        return gone
 
     def _part_age(self, t: Transfer) -> float:
         try:
