@@ -16,7 +16,7 @@ Rectangle {
         height: parent.height
         radius: parent.radius
         color: m.active ? Theme.online : Theme.textFaint
-        Behavior on width { NumberAnimation { duration: 60 } }
+        Behavior on width { NumberAnimation { duration: 90 } }
     }
     Rectangle {
         visible: m.threshold >= 0

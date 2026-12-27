@@ -238,8 +238,11 @@ class CameraSource(VideoSource):
                 last = e
         raise last or RuntimeError("No se pudo abrir la cámara")
 
-    ATTEMPTS = [{"framerate": "30", "video_size": "1280x720"}, {"framerate": "30", "video_size": "640x480"},
-                {"framerate": "15", "video_size": "640x480"}, {"framerate": "30"}, {}]
+    # Se envía a 640×360: pedir 1280×720 obliga a decodificar (suele ser MJPEG) y
+    # reducir el triple de píxeles para nada. 720p queda como último recurso.
+    ATTEMPTS = [{"framerate": "30", "video_size": "640x360"}, {"framerate": "30", "video_size": "640x480"},
+                {"framerate": "15", "video_size": "640x480"}, {"framerate": "30", "video_size": "1280x720"},
+                {"framerate": "30"}, {}]
 
     def _open_dshow(self, name: str, alt: str):
         """Windows: probar por nombre alternativo (@device_pnp_…, inmune a acentos) y por nombre."""

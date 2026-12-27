@@ -29,6 +29,9 @@ END_REASONS = {
 }
 
 
+LEVEL_INTERVAL = 0.08  # s entre avisos de nivel a la interfaz
+
+
 def _db_to_unit(db: float) -> float:
     """-60 dB..0 dB -> 0..1 para los medidores."""
     return max(0.0, min(1.0, (db + 60.0) / 60.0))
@@ -38,6 +41,8 @@ class VoiceBridge(QObject):
     callChanged = Signal()
     durationChanged = Signal()
     levelChanged = Signal()
+    transmittingChanged = Signal()
+    meterVisibleChanged = Signal()
     settingsChanged = Signal()
     devicesChanged = Signal()
     remoteSpeakingChanged = Signal()
@@ -54,6 +59,8 @@ class VoiceBridge(QObject):
         self._tasks: set[asyncio.Task] = set()
         self._level = 0.0
         self._tx = False
+        self._meter_visible = False
+        self._level_at = 0.0
         self._remote_speaking = False
         self._inputs: list[dict] = []
         self._outputs: list[dict] = []
@@ -97,9 +104,20 @@ class VoiceBridge(QObject):
         self.durationChanged.emit()
 
     def _level_changed(self, db: float, tx: bool) -> None:
+        """Llega 50 veces por segundo. «Transmitiendo» se avisa al momento, pero solo
+        cuando cambia; el nivel, solo si el medidor está a la vista y sin pasar de
+        unas 12 veces por segundo (cada aviso hace recalcular lo que dependa de él)."""
+        if tx != self._tx:
+            self._tx = tx
+            self.transmittingChanged.emit()
+        if not self._meter_visible:
+            return
+        now = time.monotonic()
+        if now - self._level_at < LEVEL_INTERVAL:
+            return
         lvl = _db_to_unit(db)
-        if abs(lvl - self._level) > 0.015 or tx != self._tx:
-            self._level, self._tx = lvl, tx
+        if abs(lvl - self._level) > 0.015:
+            self._level, self._level_at = lvl, now
             self.levelChanged.emit()
 
     def _speaking_changed(self, peer_id: str, v: bool) -> None:
@@ -169,9 +187,23 @@ class VoiceBridge(QObject):
     def micLevel(self) -> float:
         return self._level
 
-    @Property(bool, notify=levelChanged)
+    @Property(bool, notify=transmittingChanged)
     def transmitting(self) -> bool:
         return self._tx
+
+    def _get_meter_visible(self) -> bool:
+        return self._meter_visible
+
+    def _set_meter_visible(self, v: bool) -> None:
+        if v != self._meter_visible:
+            self._meter_visible = v
+            if not v and self._level:
+                self._level = 0.0
+                self.levelChanged.emit()
+            self.meterVisibleChanged.emit()
+
+    # Lo pone la interfaz mientras muestra el medidor de nivel (ajustes de voz)
+    meterVisible = Property(bool, _get_meter_visible, _set_meter_visible, notify=meterVisibleChanged)
 
     @Property(bool, notify=remoteSpeakingChanged)
     def remoteSpeaking(self) -> bool:
@@ -390,3 +422,4 @@ class VoiceBridge(QObject):
         self._v.stop_mic_test()
         self._level, self._tx = 0.0, False
         self.levelChanged.emit()
+        self.transmittingChanged.emit()

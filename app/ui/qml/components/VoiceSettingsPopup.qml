@@ -13,8 +13,9 @@ Popup {
     background: Rectangle { radius: Theme.radiusLg; color: Theme.surface; border.color: Theme.border }
     Overlay.modal: Rectangle { color: "#99000000" }
 
-    onOpened: { voice.refreshDevices(); video.refreshDevices(); voice.startMicTest(); notifier.refreshPermission() }
-    onClosed: { if (voice.callState !== "active") voice.stopMicTest(); if (voice.capturingKey !== "") voice.captureKey("") }
+    onOpened: { voice.meterVisible = true; voice.refreshDevices(); video.refreshDevices(); voice.startMicTest(); notifier.refreshPermission() }
+    onClosed: { if (voice.callState !== "active") voice.stopMicTest(); if (voice.capturingKey !== "") voice.captureKey("")
+                voice.meterVisible = false }
 
     component Label_: Text { color: Theme.textMuted; font.pixelSize: 12; font.weight: Font.DemiBold; font.letterSpacing: 0.8 }
     component Hint: Text { Layout.fillWidth: true; wrapMode: Text.WordWrap; color: Theme.textFaint; font.pixelSize: 11 }

@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+import locale
 import logging
 import threading
 import time
@@ -123,6 +124,9 @@ def decode(path: str | Path, speed: float = 1.0) -> np.ndarray:
         if abs(speed - 1.0) > 1e-3:
             graph = av.filter.Graph()
             src = graph.add_abuffer(template=stream)
+            # FFmpeg lee "1.500" según el idioma de C: con coma decimal lo rechaza
+            if locale.localeconv()["decimal_point"] != ".":
+                locale.setlocale(locale.LC_NUMERIC, "C")
             tempo = graph.add("atempo", f"{speed:.3f}")
             sink = graph.add("abuffersink")
             src.link_to(tempo); tempo.link_to(sink)

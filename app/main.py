@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import locale
 import logging
 import logging.handlers
 import signal
@@ -230,6 +231,10 @@ def main(argv: list[str] | None = None) -> None:
 
     QQuickStyle.setStyle("Basic")  # estilo base; el look lo da nuestro tema QML
     app = QApplication(sys.argv[:1])  # QApplication (no QGuiApplication): bandeja de Windows
+    # En macOS/Linux Qt activa el idioma del sistema también para las funciones de C.
+    # Con coma decimal (español), FFmpeg no entiende opciones como "1.500"; los
+    # números de la interfaz los da QLocale, que no depende de esto.
+    locale.setlocale(locale.LC_NUMERIC, "C")
     app.setApplicationName(config.APP_NAME)
     app.setOrganizationName(config.APP_NAME)
     app.setApplicationVersion(config.APP_VERSION)

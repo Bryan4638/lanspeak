@@ -12,14 +12,21 @@ import numpy as np
 from app.core.audio import FRAME_SAMPLES, SAMPLE_RATE
 
 
+# Complejidad de libopus (0-10; por defecto 10). A 5 codificar cuesta menos de la
+# mitad y en voz a 32 kbps la diferencia apenas se oye: importa en equipos modestos,
+# y más en el supernodo, que codifica una mezcla por cada persona que habla.
+COMPLEXITY = 5
+
+
 class OpusEncoder:
-    def __init__(self, bitrate: int = 32_000) -> None:
+    def __init__(self, bitrate: int = 32_000, complexity: int = COMPLEXITY) -> None:
         ctx = av.CodecContext.create("libopus", "w")
         ctx.sample_rate = SAMPLE_RATE
         ctx.layout = "mono"
         ctx.format = "s16"
         ctx.bit_rate = bitrate
-        ctx.options = {"application": "voip", "frame_duration": "20", "packet_loss": "5", "fec": "1"}
+        ctx.options = {"application": "voip", "frame_duration": "20", "packet_loss": "5", "fec": "1",
+                       "compression_level": str(complexity)}
         ctx.open()
         self._ctx = ctx
         self._pts = 0

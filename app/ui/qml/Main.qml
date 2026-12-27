@@ -610,12 +610,21 @@ ApplicationWindow {
                             border.color: Theme.accent
                             border.width: 2
                             scale: 0.2; opacity: 0
+                            // Solo con la ventana en uso y el radar a la vista: una animación infinita
+                            // obliga a redibujar la ventana entera en cada refresco, aunque esté
+                            // tapada por otra vista, minimizada o detrás de otra aplicación.
+                            readonly property bool pulsing: radar.visible && win.active
+                                                            && win.visibility !== Window.Minimized
+                                                            && win.visibility !== Window.Hidden
+                            onPulsingChanged: if (!pulsing) { scale = 0.2; opacity = 0 }
                             SequentialAnimation on scale {
+                                running: pulsing
                                 loops: Animation.Infinite
                                 PauseAnimation { duration: index * 800 }
                                 NumberAnimation { from: 0.2; to: 1; duration: 2400; easing.type: Easing.OutCubic }
                             }
                             SequentialAnimation on opacity {
+                                running: pulsing
                                 loops: Animation.Infinite
                                 PauseAnimation { duration: index * 800 }
                                 NumberAnimation { from: 0.8; to: 0; duration: 2400 }

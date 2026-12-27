@@ -167,6 +167,7 @@ class VideoSession:
         self._outq: deque[tuple[bytes, tuple[str, int]]] = deque()
         self._draining = False
         self._nack_task: asyncio.Task | None = None
+        self._media = asyncio.Event()  # llegó vídeo: despierta al bucle de NACK
         self.tx_packets = 0
         self.resent = 0
         self.rx_packets = 0
@@ -360,6 +361,7 @@ class VideoSession:
         for data, _key in r.reasm.push(fid, idx, cnt, key, chunk, now):
             self._decode(r, data)
         self._check_remote(r, now)
+        self._media.set()
 
     def _check_remote(self, r: _Remote, now: float) -> None:
         """Pedir lo perdido (NACK) y, si ya no hay remedio, un keyframe."""
@@ -372,12 +374,21 @@ class VideoSession:
             self._send_sub(r.peer_id, True)
 
     async def _nack_loop(self) -> None:
+        """Revisa cada NACK_TICK si falta algo por pedir, pero solo mientras hay un
+        frame a medias: sin vídeo entrante duerme (antes despertaba 100 veces/s
+        durante toda la estancia en la sala)."""
         while True:
-            await asyncio.sleep(NACK_TICK)
-            now = time.monotonic()
-            for r in list(self._remotes.values()):
-                if r.peer_id in self.watching and r.reasm.max_seen > r.reasm.last:
-                    self._check_remote(r, now)
+            await self._media.wait()
+            self._media.clear()
+            pending = True
+            while pending:
+                await asyncio.sleep(NACK_TICK)
+                now = time.monotonic()
+                pending = False
+                for r in list(self._remotes.values()):
+                    if r.peer_id in self.watching and r.reasm.max_seen > r.reasm.last:
+                        pending = True
+                        self._check_remote(r, now)
 
     def _decode(self, r: _Remote, data: bytes) -> None:
         convert = r.backlog <= 1  # si vamos atrasados, decodificar sin pintar
